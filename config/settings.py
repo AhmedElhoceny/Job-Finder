@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     gemini_max_rpm: int = 12
     gemini_request_delay_seconds: float = 4.0
     database_path: str = "data/jobs.db"
+    country_salaries_path: str = "data/country_salaries.json"
+    job_applications_path: str = "data/job_applications.json"
     log_level: str = "INFO"
 
     # Optional LinkedIn session cookie (li_at) for authenticated post access
@@ -19,6 +21,17 @@ class Settings(BaseSettings):
     wuzzuf_email: str = ""
     wuzzuf_username: str = ""
     wuzzuf_password: str = ""
+
+    # SMTP / Email Application Settings (LinkedIn Recruiter Posts)
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_from_name: str = "Adel Salah"
+    smtp_use_tls: bool = True
+    email_dry_run: bool = True  # SAFETY DEFAULT: True prevents real email dispatch
+    candidate_cv_path: str = ""
 
     # Base directory of the project
     base_dir: Path = Path(__file__).resolve().parent.parent

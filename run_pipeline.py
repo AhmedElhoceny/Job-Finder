@@ -145,6 +145,84 @@ def render_node_output(node_name: str, node_output: dict):
             )
         console.print(table)
 
+    elif node_name == "analyze_country_salaries":
+        salaries = node_output.get("country_salaries", [])
+        out_path = node_output.get("country_salaries_path", "data/country_salaries.json")
+
+        table = Table(
+            title=f"Node 4: Country Salary Analysis & 80% Applying Target Rates ({len(salaries)} Countries)\n"
+            f"[dim]Rule: Applying Used Salary is strictly set to 80% of Average Expected Market Salary[/dim]",
+            border_style="bold cyan",
+        )
+        table.add_column("#", width=3, style="dim")
+        table.add_column("Country", style="bold white", width=22)
+        table.add_column("Vacancies", style="yellow", justify="right", width=10)
+        table.add_column("Average Expected Salary", style="green", justify="right")
+        table.add_column("Applying Used Salary (80%)", style="bold green", justify="right")
+        table.add_column("USD / Mo (Est.)", style="dim cyan", justify="right", width=14)
+
+        for idx, item in enumerate(salaries, 1):
+            table.add_row(
+                str(idx),
+                item.get("country", ""),
+                str(item.get("job_count", 0)),
+                item.get("average_expected_salary_formatted", ""),
+                item.get("applying_used_salary_formatted", ""),
+                f"${item.get('usd_equivalent_monthly', 0):,.0f}" if item.get("usd_equivalent_monthly") else "N/A",
+            )
+        console.print(table)
+
+    elif node_name == "apply_to_jobs":
+        apps = node_output.get("job_applications", [])
+        applied_cnt = node_output.get("applied_count", 0)
+        drafted_cnt = node_output.get("drafted_email_count", 0)
+        manual_cnt = node_output.get("requires_manual_count", 0)
+        pending_cnt = node_output.get("not_implemented_count", 0)
+
+        table = Table(
+            title=f"Node 5: Job Application Dispatcher (Applying Level) — Total: {len(apps)} Applications\n"
+            f"[bold green]Applied (Live): {applied_cnt}[/bold green] | "
+            f"[bold cyan]Emails Drafted (Dry-Run): {drafted_cnt}[/bold cyan] | "
+            f"[bold yellow]Manual Review: {manual_cnt}[/bold yellow] | "
+            f"[dim cyan]Pending Implementation: {pending_cnt}[/dim cyan]",
+            border_style="bold magenta",
+        )
+        table.add_column("#", width=3, style="dim")
+        table.add_column("Platform", style="magenta", width=16)
+        table.add_column("Job Title", style="bold white", max_width=30)
+        table.add_column("Company", style="white", max_width=20)
+        table.add_column("Country", style="cyan", width=14)
+        table.add_column("Target Salary (80%)", style="green", justify="right")
+        table.add_column("Status", style="bold", width=16)
+        table.add_column("Message / Action", style="dim", max_width=32)
+
+        status_styles = {
+            "APPLIED": "[bold green]APPLIED[/bold green]",
+            "DRAFTED_EMAIL": "[bold cyan]EMAIL DRAFTED[/bold cyan]",
+            "ELIGIBLE_AUTO": "[bold cyan]ELIGIBLE_AUTO[/bold cyan]",
+            "REQUIRES_MANUAL": "[bold yellow]REQUIRES_MANUAL[/bold yellow]",
+            "NOT_IMPLEMENTED": "[dim yellow]SKELETON (TODO)[/dim yellow]",
+            "ERROR": "[bold red]ERROR[/bold red]",
+        }
+
+        for idx, app in enumerate(apps[:25], 1):
+            stat = app.get("status", "NOT_IMPLEMENTED")
+            sal = app.get("applied_salary")
+            curr = app.get("currency", "")
+            sal_str = f"{sal:,.0f} {curr}" if sal else "N/A"
+
+            table.add_row(
+                str(idx),
+                app.get("source", ""),
+                app.get("title", ""),
+                app.get("company", ""),
+                app.get("country", "") or "Global",
+                sal_str,
+                status_styles.get(stat, stat),
+                app.get("action_required") or app.get("message") or "",
+            )
+        console.print(table)
+
 
 def resolve_cv_file(data_dir: Path, requested_path: str | None = None) -> Path:
     """Finds the candidate CV file, prioritizing any .pdf or .docx placed in data/."""
@@ -190,9 +268,9 @@ def main():
     parser.add_argument(
         "--region",
         type=str,
-        default="all",
-        choices=["all", "global", "mena", "south_asia", "southeast_asia", "east_asia"],
-        help="Target geographic region for job boards (default: all)",
+        default="linkedin",
+        choices=["linkedin", "all", "global"],
+        help="Target job stream (default: linkedin)",
     )
     args = parser.parse_args()
 
@@ -206,38 +284,23 @@ def main():
         sys.exit(1)
 
     region_map = {
-        "all": None,  # All supported boards (including LinkedIn)
-        "global": ["LinkedIn Jobs", "LinkedIn Posts"],
-        "mena": [
-            "Bayt.com", "GulfTalent", "Naukrigulf", "Wuzzuf", "Forasna",
-            "Akhtaboot", "Tanqeeb", "ReKrute", "Emploitic", "Dubizzle",
-        ],
-        "south_asia": [
-            "Naukri", "Foundit", "Internshala", "Rozee", "Bdjobs",
-        ],
-        "southeast_asia": [
-            "JobStreet", "JobsDB", "Kalibrr", "JobThai", "VietnamWorks",
-            "Glints", "MyCareersFuture",
-        ],
-        "east_asia": [
-            "51job", "Zhaopin", "Boss Zhipin", "Saramin", "JobKorea",
-            "104 Job Bank", "Doda", "Mynavi",
-        ],
+        "linkedin": ["LinkedIn Posts"],
+        "posts": ["LinkedIn Posts"],
+        "global": ["LinkedIn Posts"],
+        "all": ["LinkedIn Posts"],
     }
-    selected_boards = region_map.get(args.region)
+    selected_boards = region_map.get(args.region, ["LinkedIn Posts"])
 
     console.print(
         Panel.fit(
-            "[bold cyan]Global Job Finder Pipeline (LangGraph Architecture)[/bold cyan]\n"
+            "[bold cyan]Job Finder Pipeline (LangGraph Architecture)[/bold cyan]\n"
+            "Active Stream: [bold green]LinkedIn Hiring Posts (Recruiter Feed)[/bold green]\n"
+            "[dim]Note: Formal LinkedIn Job Listings are ignored for now and will be worked on later.[/dim]\n"
             "Node 1: Hugging Face (nimendraai/NuExtract-tiny-Resume-Data-Extractor)\n"
             "Node 2: Google Gemini Free LLM (Keyword & Strategy Synthesizer)\n"
-            "Node 3: Multi-Board Scraper (32 Portals & Streams: LinkedIn + MENA + Asia)\n"
-            "• Global / LinkedIn: LinkedIn Jobs (formal listings), LinkedIn Posts (recruiter updates)\n"
-            "• MENA: Bayt, GulfTalent, Naukrigulf, Wuzzuf, Forasna, Akhtaboot, Tanqeeb, ReKrute, Emploitic, Dubizzle\n"
-            "• South Asia: Naukri, Foundit, Internshala, Rozee.pk, Bdjobs\n"
-            "• Southeast Asia: JobStreet, JobsDB, Kalibrr, JobThai, VietnamWorks, Glints, MyCareersFuture\n"
-            "• East Asia: 51job, Zhaopin, BOSS Zhipin, Saramin, JobKorea, 104 Job Bank, Doda, Mynavi\n"
-            "Date Range Filter: Strictly <= 1 Month Old (Excludes stale jobs)\n"
+            "Node 3: Job Scraper (LinkedIn Recruiter Hiring Posts, <= 30d)\n"
+            "Node 4: Country Salary Analyzer (Average Expected Salary & Target Rates)\n"
+            "Node 5: Job Application Dispatcher (Recruiter Email Drafting with CV Attachment)\n"
             f"[bold green]Target CV:[/bold green] [white]{cv_file.name}[/white] ([dim]{cv_file.resolve()}[/dim])",
             border_style="cyan",
         )
@@ -268,15 +331,21 @@ def main():
     profile_path = Path("data/cv_profile.json")
     jobs_path = Path("data/discovered_jobs.json")
     latest_path = Path("data/latest_run_jobs.json")
+    salary_path = Path(final_state.get("country_salaries_path", "data/country_salaries.json"))
+    apps_path = Path(final_state.get("job_applications_path", "data/job_applications.json"))
     db_path = Path("data/jobs.db")
     discovered_jobs = final_state.get("discovered_jobs", [])
     new_count = final_state.get("newly_added_count", 0)
+    salary_count = len(final_state.get("country_salaries", []))
+    apps_count = len(final_state.get("job_applications", []))
 
     console.print(
         f"\n[bold green]✓ Pipeline Execution Complete![/bold green]\n"
         f"• Profile & Keywords: [bold cyan]{profile_path}[/bold cyan]\n"
         f"• Cumulative Jobs JSON: [bold cyan]{jobs_path}[/bold cyan] ([bold green]{len(discovered_jobs)}[/bold green] total merged, [bold yellow]+{new_count} brand-new[/bold yellow])\n"
         f"• Latest Run Batch: [bold cyan]{latest_path}[/bold cyan]\n"
+        f"• Country Salaries JSON (80% Applying Rates): [bold cyan]{salary_path}[/bold cyan] ([bold green]{salary_count}[/bold green] countries analyzed)\n"
+        f"• Job Applications JSON (Applying Level): [bold cyan]{apps_path}[/bold cyan] ([bold green]{apps_count}[/bold green] applications dispatched)\n"
         f"• SQLite Database: [bold cyan]{db_path}[/bold cyan] (table: jobs)\n"
     )
 

@@ -1,18 +1,21 @@
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from core.models.job import ScrapedJob
+from scrapers.base_scraper import BaseScraper
 from scrapers.linkedin_jobs_scraper import LinkedInJobsScraper
 from scrapers.linkedin_posts_scraper import LinkedInPostsScraper
 
 logger = logging.getLogger(__name__)
 
 
-class LinkedInScraper:
+class LinkedInScraper(BaseScraper):
     """Unified LinkedIn Scraper coordinating both formal Job Listings
 
     and Recruiter Hiring Posts without requiring an account.
     """
+
+    SOURCE_NAME = "LinkedIn"
 
     def __init__(
         self,
@@ -96,3 +99,35 @@ class LinkedInScraper:
             logger.error(f"LinkedIn Posts scraping failed: {e}")
 
         return all_results
+
+    def apply_job(
+        self,
+        job: dict[str, Any] | ScrapedJob,
+        candidate_profile: Optional[dict[str, Any]] = None,
+        applied_salary: Optional[float] = None,
+        auto_submit: bool = False,
+        **kwargs,
+    ) -> dict[str, Any]:
+        """Applies to a LinkedIn job listing or responds to a recruiter post.
+
+        TODO: Implement LinkedIn Easy Apply & Recruiter DM/Comment application workflows:
+        1. For formal jobs: Check Easy Apply vs external ATS redirect
+        2. For recruiter posts: Formulate personalized intro pitch with candidate_profile
+        """
+        job_dict = job.model_dump() if hasattr(job, "model_dump") else dict(job)
+        src = job_dict.get("source", "").lower()
+        if "post" in src:
+            return self.posts_scraper.apply_job(
+                job=job,
+                candidate_profile=candidate_profile,
+                applied_salary=applied_salary,
+                auto_submit=auto_submit,
+                **kwargs,
+            )
+        return self.jobs_scraper.apply_job(
+            job=job,
+            candidate_profile=candidate_profile,
+            applied_salary=applied_salary,
+            auto_submit=auto_submit,
+            **kwargs,
+        )

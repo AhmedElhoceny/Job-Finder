@@ -1,0 +1,211 @@
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from config.settings import get_settings
+from core.database import JobDatabase
+from core.models.job_application import JobApplicationRecord, JobApplicationSummary
+from core.utils.country_detector import resolve_job_country
+from pipeline.state import CVPipelineState
+from scrapers.applier_dispatcher import ApplierDispatcher
+
+logger = logging.getLogger(__name__)
+
+
+def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
+    """LangGraph Node 5: The Applying Level.
+
+    Takes discovered jobs, extracts each job's source platform and country,
+    looks up the targeted 80% application salary from Node 4, and routes the application
+    to the corresponding platform scraper/applier.
+    """
+    logger.info("[Node 5: Job Application Dispatcher] Initializing the Applying Level...")
+
+    settings = get_settings()
+    output_path = Path(
+        state.get("job_applications_path")
+        or getattr(settings, "job_applications_path", "data/job_applications.json")
+    )
+    auto_submit = state.get("auto_submit", False)
+    max_apply_jobs = state.get("max_apply_jobs", 50)
+
+    # 1. Load candidate profile and target roles
+    candidate_profile = state.get("cv_profile") or {}
+    if not candidate_profile:
+        cv_profile_path = Path("data/cv_profile.json")
+        if cv_profile_path.exists():
+            try:
+                candidate_profile = json.loads(cv_profile_path.read_text(encoding="utf-8"))
+            except Exception as e:
+                logger.warning(f"Could not load cv_profile.json: {e}")
+
+    seniority = state.get("seniority_level") or candidate_profile.get("seniority_level") or "Senior"
+    estimated_experience = (
+        state.get("estimated_years_of_experience")
+        if state.get("estimated_years_of_experience") is not None
+        else candidate_profile.get("estimated_years_of_experience")
+    )
+
+    # 2. Load country salary analysis data from Node 4
+    country_salary_map: dict[str, dict[str, Any]] = {}
+    country_salaries_list = state.get("country_salaries") or []
+
+    if not country_salaries_list:
+        salary_json_path = Path(state.get("country_salaries_path") or "data/country_salaries.json")
+        if salary_json_path.exists():
+            try:
+                sal_data = json.loads(salary_json_path.read_text(encoding="utf-8"))
+                country_salaries_list = sal_data.get("countries", [])
+                country_salary_map = sal_data.get("by_country", {})
+            except Exception as e:
+                logger.warning(f"Could not load country_salaries.json: {e}")
+
+    if not country_salary_map and country_salaries_list:
+        for item in country_salaries_list:
+            c_name = item.get("country")
+            if c_name:
+                country_salary_map[c_name] = item
+
+    # 3. Collect jobs to process (focusing on LinkedIn Posts, ignoring formal job listings for now)
+    jobs = state.get("discovered_jobs") or []
+    if not jobs:
+        discovered_path = Path("data/discovered_jobs.json")
+        if discovered_path.exists():
+            try:
+                jobs = json.loads(discovered_path.read_text(encoding="utf-8"))
+                logger.info(f"[Node 5] Loaded {len(jobs)} vacancies from {discovered_path} as fallback.")
+            except Exception as e:
+                logger.warning(f"Could not load discovered_jobs.json: {e}")
+
+    # Prioritize LinkedIn Recruiter Posts and ignore formal LinkedIn Jobs for now
+    post_jobs = [j for j in jobs if "post" in (j.get("source") or "").lower()]
+    if post_jobs:
+        jobs_to_process = post_jobs[:max_apply_jobs]
+        logger.info(f"[Node 5] Focusing on {len(jobs_to_process)} LinkedIn Hiring Posts (ignoring formal job listings for now).")
+    else:
+        jobs_to_process = jobs[:max_apply_jobs] if max_apply_jobs else jobs
+
+    dispatcher = ApplierDispatcher(request_delay=0.5)
+    db = JobDatabase()
+
+    application_records: list[JobApplicationRecord] = []
+    applied_count = 0
+    drafted_count = 0
+    requires_manual_count = 0
+    not_implemented_count = 0
+    error_count = 0
+
+    # Ensure dry_run is True by default unless live_send is explicitly True
+    live_send = state.get("live_send", False)
+    email_dry_run = not live_send if live_send else state.get("email_dry_run", True)
+
+    logger.info(f"[Node 5] Processing applications for {len(jobs_to_process)} job postings (email_dry_run={email_dry_run})...")
+
+    for job in jobs_to_process:
+        job_dict = job if isinstance(job, dict) else job.model_dump()
+        job_url = job_dict.get("url", "")
+        source = job_dict.get("source", "Unknown")
+
+        # Resolve country, currency, remote status, and targeted application salary
+        from core.utils.country_detector import calculate_job_target_salary
+
+        sal_calc = calculate_job_target_salary(
+            job=job_dict,
+            seniority_level=seniority,
+            estimated_experience=estimated_experience,
+        )
+        country = sal_calc["country"]
+        applied_salary = sal_calc["applied_salary"]
+        currency = sal_calc["currency"]
+        is_remote = sal_calc["is_remote"]
+        applying_ratio = sal_calc["applying_ratio"]
+
+        # Dispatch application to platform-specific scraper
+        result = dispatcher.apply_to_job(
+            job=job_dict,
+            candidate_profile=candidate_profile,
+            applied_salary=applied_salary,
+            auto_submit=auto_submit,
+            dry_run=email_dry_run,
+            live_send=live_send,
+        )
+
+        status = result.get("status", "NOT_IMPLEMENTED")
+        if status == "APPLIED":
+            applied_count += 1
+        elif status == "DRAFTED_EMAIL":
+            drafted_count += 1
+        elif status == "REQUIRES_MANUAL":
+            requires_manual_count += 1
+        elif status == "NOT_IMPLEMENTED":
+            not_implemented_count += 1
+        elif status == "ERROR":
+            error_count += 1
+
+        rec = JobApplicationRecord(
+            job_id=str(result.get("job_id", job_dict.get("id", ""))),
+            title=result.get("title") or job_dict.get("title", ""),
+            company=result.get("company") or job_dict.get("company", ""),
+            url=job_url,
+            source=source,
+            country=result.get("country") or country,
+            applied_salary=result.get("applied_salary") or applied_salary,
+            currency=result.get("currency") or currency,
+            is_remote=result.get("is_remote", is_remote),
+            applying_ratio=result.get("applying_ratio", applying_ratio),
+            status=status,
+            can_auto_apply=result.get("can_auto_apply", False),
+            message=result.get("message"),
+            action_required=result.get("action_required"),
+            applied_at=datetime.now().isoformat(),
+        )
+        application_records.append(rec)
+
+        # Update SQLite database
+        try:
+            with db._get_connection() as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = ? WHERE url = ? OR id = ?",
+                    (status, job_url, rec.job_id),
+                )
+                conn.commit()
+        except Exception as e:
+            logger.debug(f"Could not update status in DB for job {rec.job_id}: {e}")
+
+    # 4. Save results to data/job_applications.json
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_data = {
+        "metadata": {
+            "generated_at": datetime.now().isoformat(),
+            "candidate_name": candidate_profile.get("candidate_name", "Candidate"),
+            "total_processed": len(application_records),
+            "applied_count": applied_count,
+            "drafted_email_count": drafted_count,
+            "requires_manual_count": requires_manual_count,
+            "not_implemented_count": not_implemented_count,
+            "error_count": error_count,
+            "email_dry_run": email_dry_run,
+            "auto_submit_enabled": auto_submit,
+        },
+        "applications": [rec.model_dump() for rec in application_records],
+    }
+
+    output_path.write_text(json.dumps(summary_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    logger.info(f"[Node 5] Wrote {len(application_records)} application records to {output_path.resolve()}")
+
+    return {
+        "job_applications": [rec.model_dump() for rec in application_records],
+        "job_applications_path": output_path.as_posix(),
+        "applied_count": applied_count,
+        "drafted_email_count": drafted_count,
+        "requires_manual_count": requires_manual_count,
+        "not_implemented_count": not_implemented_count,
+        "current_stage": "jobs_applied",
+        "status_messages": [
+            f"Node 5: Processed {len(application_records)} applications across scrapers "
+            f"(Applied: {applied_count}, Drafted Emails: {drafted_count}, Manual: {requires_manual_count}, Pending Implementation: {not_implemented_count}). "
+            f"Saved to '{output_path.as_posix()}'."
+        ],
+    }

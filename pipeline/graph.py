@@ -9,6 +9,8 @@ from pipeline.nodes import (
     nuextract_node,
     gemini_synthesizer_node,
     scrape_bayt_node,
+    country_salary_node,
+    apply_jobs_node,
 )
 from pipeline.state import CVPipelineState
 
@@ -19,7 +21,7 @@ def build_job_pipeline_graph(checkpointer: Optional[BaseCheckpointSaver] = None)
     """Constructs and compiles the LangGraph Job Pipeline.
 
     Graph Architecture:
-    START -> extract_with_nuextract -> synthesize_keywords_with_gemini -> scrape_bayt_jobs -> END
+    START -> extract_with_nuextract -> synthesize_keywords_with_gemini -> scrape_bayt_jobs -> analyze_country_salaries -> apply_to_jobs -> END
     """
     workflow = StateGraph(CVPipelineState)
 
@@ -27,12 +29,16 @@ def build_job_pipeline_graph(checkpointer: Optional[BaseCheckpointSaver] = None)
     workflow.add_node("extract_with_nuextract", nuextract_node)
     workflow.add_node("synthesize_keywords_with_gemini", gemini_synthesizer_node)
     workflow.add_node("scrape_bayt_jobs", scrape_bayt_node)
+    workflow.add_node("analyze_country_salaries", country_salary_node)
+    workflow.add_node("apply_to_jobs", apply_jobs_node)
 
     # 2. Wire Direct Linear Edges
     workflow.add_edge(START, "extract_with_nuextract")
     workflow.add_edge("extract_with_nuextract", "synthesize_keywords_with_gemini")
     workflow.add_edge("synthesize_keywords_with_gemini", "scrape_bayt_jobs")
-    workflow.add_edge("scrape_bayt_jobs", END)
+    workflow.add_edge("scrape_bayt_jobs", "analyze_country_salaries")
+    workflow.add_edge("analyze_country_salaries", "apply_to_jobs")
+    workflow.add_edge("apply_to_jobs", END)
 
     # 3. Compile Graph with checkpointer
     cp = checkpointer if checkpointer is not None else MemorySaver()

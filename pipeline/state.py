@@ -35,11 +35,24 @@ class CVPipelineState(TypedDict, total=False):
     professional_summary: str
     cv_profile: Optional[dict[str, Any]]
 
-    # 5. Node 3: Bayt Job Scraping Output
+    # 5. Node 3: Job Scraping Output (LinkedIn)
     discovered_jobs: list[dict[str, Any]]
-    bayt_jobs: list[dict[str, Any]]
+    bayt_jobs: Optional[list[dict[str, Any]]]
 
-    # 6. Pipeline Telemetry
+    # 6. Node 4: Country Salary Analysis Output
+    country_salaries: Optional[list[dict[str, Any]]]
+    country_salaries_path: Optional[str]
+
+    # 7. Node 5: Job Application Dispatcher Output
+    auto_submit: bool
+    max_apply_jobs: Optional[int]
+    job_applications: Optional[list[dict[str, Any]]]
+    job_applications_path: Optional[str]
+    applied_count: Optional[int]
+    requires_manual_count: Optional[int]
+    not_implemented_count: Optional[int]
+
+    # 8. Pipeline Telemetry
     current_stage: str
     status_messages: Annotated[list[str], merge_lists]
     errors: Annotated[list[str], merge_lists]

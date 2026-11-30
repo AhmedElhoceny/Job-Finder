@@ -4,20 +4,20 @@ import re
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import Any, Optional
 from bs4 import BeautifulSoup
 from curl_cffi import requests
-
-from googlenewsdecoder import gnewsdecoder
 
 from config.settings import get_settings
 from core.models.job import ScrapedJob
 from core.utils.date_parser import is_posted_within_last_month
+from core.utils.news_url_decoder import decode_google_news_url as gnewsdecoder
+from scrapers.base_scraper import BaseScraper
 
 logger = logging.getLogger(__name__)
 
 
-class LinkedInPostsScraper:
+class LinkedInPostsScraper(BaseScraper):
     """Scrapes actual LinkedIn hiring posts published by HRs, recruiters,
 
     engineering managers, and founders (the hidden job market).
@@ -247,3 +247,150 @@ class LinkedInPostsScraper:
                 logger.error(f"Voyager API search exception: {e}")
 
         return posts
+
+    def apply_job(
+        self,
+        job: dict[str, Any] | ScrapedJob,
+        candidate_profile: Optional[dict[str, Any]] = None,
+        applied_salary: Optional[float] = None,
+        auto_submit: bool = False,
+        **kwargs,
+    ) -> dict[str, Any]:
+        """Applies to a recruiter hiring post on LinkedIn.
+
+        If the post specifies a recruiter/hiring email (e.g. hr@company.com),
+        composes an ATS-tailored email with subject, cover note, candidate facts,
+        and attaches the candidate's CV.
+        """
+        from core.email_service import EmailService
+
+        job_dict = job.model_dump() if hasattr(job, "model_dump") else dict(job)
+        job_url = job_dict.get("url", "")
+        job_id = job_dict.get("id", str(hash(job_url)))
+        job_title = job_dict.get("title", "Software Developer")
+        company = job_dict.get("company", "LinkedIn Hiring Team")
+
+        # 1. Search for recipient emails in the post content
+        post_text = f"{job_dict.get('title', '')} {job_dict.get('company', '')} {job_dict.get('description_snippet', '')}"
+        extracted_emails = EmailService.extract_emails_from_text(post_text)
+
+        if not extracted_emails:
+            logger.info(f"[LinkedInPostsScraper] No direct email detected in post '{job_title}' (URL: {job_url}).")
+            return {
+                "job_id": job_id,
+                "title": job_title,
+                "company": company,
+                "url": job_url,
+                "source": "LinkedIn (Post)",
+                "country": job_dict.get("country", "Remote / Global"),
+                "applied_salary": applied_salary,
+                "status": "REQUIRES_MANUAL",
+                "can_auto_apply": False,
+                "message": "No direct recruiter email detected in LinkedIn post text.",
+                "action_required": f"Visit LinkedIn post directly to comment or DM recruiter: {job_url}",
+            }
+
+        # 2. Identify primary recipient and CCs
+        primary_email = extracted_emails[0]
+        # Prefer emails containing hr/career/job/recruiting if present
+        for em in extracted_emails:
+            if any(k in em for k in ["career", "job", "hr@", "recruiting", "talent"]):
+                primary_email = em
+                break
+        cc_emails = [em for em in extracted_emails if em != primary_email]
+
+        # 3. Resolve target salary & currency per business rules
+        from core.utils.country_detector import calculate_job_target_salary
+
+        profile = candidate_profile or {}
+        seniority = profile.get("seniority_level") or "Senior"
+
+        salary_calc = calculate_job_target_salary(
+            job=job_dict,
+            seniority_level=seniority,
+            estimated_experience=profile.get("estimated_years_of_experience"),
+        )
+        resolved_country = salary_calc["country"]
+        resolved_currency = salary_calc["currency"]
+        final_applied_salary = (
+            applied_salary if applied_salary is not None else salary_calc["applied_salary"]
+        )
+
+        # 4. Candidate profile information with sensible defaults
+        email_svc = EmailService()
+        cv_file = email_svc.resolve_cv_path(kwargs.get("cv_path"))
+        cv_name = cv_file.name if cv_file else "Candidate_CV.pdf"
+
+        inferred_name = "Candidate"
+        if cv_file and cv_file.exists():
+            clean_stem = re.sub(r"[._-]+", " ", cv_file.stem).replace("pdf", "").replace("cv", "").strip().title()
+            if clean_stem:
+                inferred_name = clean_stem
+
+        candidate_name = profile.get("candidate_name") or inferred_name
+        candidate_email = profile.get("contact_email") or getattr(self, "email", "applicant@example.com")
+        candidate_phone = profile.get("contact_phone") or "+20 100 000 0000"
+        candidate_location = profile.get("location") or "Cairo, Egypt"
+        core_skills = profile.get("core_skills") or ["Full Stack Development", "Python", "React", "Node.js", "APIs"]
+        linkedin_url = profile.get("website") or "https://linkedin.com"
+        github_url = "https://github.com"
+
+        # 5. Compose email subject & body
+        composed = email_svc.compose_application_email(
+            job_title=job_title,
+            company=company,
+            post_url=job_url,
+            candidate_name=candidate_name,
+            candidate_email=candidate_email,
+            candidate_phone=candidate_phone,
+            candidate_location=candidate_location,
+            seniority_level=seniority,
+            core_skills=core_skills,
+            applied_salary=final_applied_salary,
+            currency=resolved_currency,
+            linkedin_url=linkedin_url,
+            github_url=github_url,
+            cv_filename=cv_name,
+        )
+
+        # 6. Process email dispatch (Dry-run by default)
+        dry_run = kwargs.get("dry_run", True)
+        live_send = kwargs.get("live_send", False)
+        # If live_send is explicitly True, disable dry_run
+        if live_send:
+            dry_run = False
+
+        dispatch_result = email_svc.send_application_email(
+            to_email=primary_email,
+            subject=composed["subject"],
+            body_text=composed["body_text"],
+            body_html=composed["body_html"],
+            attachment_path=cv_file,
+            cc_emails=cc_emails,
+            dry_run=dry_run,
+        )
+
+        status = "APPLIED" if (not dry_run and dispatch_result.get("success")) else "DRAFTED_EMAIL"
+
+        return {
+            "job_id": job_id,
+            "title": job_title,
+            "company": company,
+            "url": job_url,
+            "source": "LinkedIn (Post)",
+            "country": resolved_country,
+            "currency": resolved_currency,
+            "applied_salary": final_applied_salary,
+            "is_remote": salary_calc["is_remote"],
+            "applying_ratio": salary_calc["applying_ratio"],
+            "status": status,
+            "can_auto_apply": True,
+            "recipient_email": primary_email,
+            "cc_emails": cc_emails,
+            "email_subject": composed["subject"],
+            "cv_attached": cv_name,
+            "cv_path": str(cv_file) if cv_file else None,
+            "body_preview": composed["body_text"][:280] + "...",
+            "message": dispatch_result.get("message"),
+            "action_required": None if status == "APPLIED" else f"Ready for review. To send live, configure SMTP and run with --live-send.",
+        }

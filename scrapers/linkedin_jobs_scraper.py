@@ -2,17 +2,18 @@ import logging
 import re
 import time
 import urllib.parse
-from typing import Optional
+from typing import Any, Optional
 from bs4 import BeautifulSoup
 from curl_cffi import requests
 
 from core.models.job import ScrapedJob
 from core.utils.date_parser import is_posted_within_last_month
+from scrapers.base_scraper import BaseScraper
 
 logger = logging.getLogger(__name__)
 
 
-class LinkedInJobsScraper:
+class LinkedInJobsScraper(BaseScraper):
     """Scrapes live formal job postings from LinkedIn without requiring login.
 
     Uses public web search endpoints with Chrome TLS impersonation and strict
@@ -20,6 +21,7 @@ class LinkedInJobsScraper:
     """
 
     BASE_URL = "https://www.linkedin.com/jobs/search"
+    SOURCE_NAME = "LinkedIn (Job)"
 
     DEFAULT_LOCATIONS = [
         "Worldwide",
@@ -209,3 +211,26 @@ class LinkedInJobsScraper:
                         break
 
         return jobs
+
+    def apply_job(
+        self,
+        job: dict[str, Any] | ScrapedJob,
+        candidate_profile: Optional[dict[str, Any]] = None,
+        applied_salary: Optional[float] = None,
+        auto_submit: bool = False,
+        **kwargs,
+    ) -> dict[str, Any]:
+        """Applies to a formal job posting on LinkedIn.
+
+        TODO: Implement LinkedIn Easy Apply & external redirect inspection:
+        1. Parse job detail page for 'Easy Apply' button vs external company link
+        2. If Easy Apply: Fill questionnaire, contact info, and submit resume
+        3. If external ATS: Extract direct application URL for candidate review
+        """
+        return super().apply_job(
+            job=job,
+            candidate_profile=candidate_profile,
+            applied_salary=applied_salary,
+            auto_submit=auto_submit,
+            **kwargs,
+        )

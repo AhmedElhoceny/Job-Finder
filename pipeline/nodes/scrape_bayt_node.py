@@ -11,17 +11,18 @@ logger = logging.getLogger(__name__)
 
 
 def scrape_jobs_node(state: CVPipelineState) -> dict[str, Any]:
-    """LangGraph Node: Scrapes live vacancies across global and regional job boards
+    """LangGraph Node: Scrapes live vacancies. Focuses on LinkedIn Recruiter Posts,
 
-    (MENA, South Asia, Southeast Asia, East Asia) based on the synthesized keywords,
-    strictly filtering for jobs posted within the last 1 month (<= 30 days).
+    strictly filtering for postings within the last 1 month (<= 30 days).
+    (Formal LinkedIn Job Listings are ignored for now as requested).
     """
     search_keywords = state.get("search_keywords", [])
     target_roles = state.get("target_roles", [])
     negative_keywords = state.get("negative_keywords", [])
-    enabled_boards = state.get("enabled_boards")
+    # Active pipeline focus: LinkedIn Posts (Recruiter Feed)
+    enabled_boards = state.get("enabled_boards") or ["LinkedIn Posts"]
 
-    logger.info("[Node 3: Multi-Board Scraper] Scraping across MENA, South Asia, Southeast Asia, and East Asia job boards...")
+    logger.info(f"[Node 3: Job Scraper] Scraping LinkedIn Recruiter Posts (ignoring formal job listings for now)...")
 
     orchestrator = MultiBoardJobScraper(request_delay=1.0)
     filtered_jobs = orchestrator.scrape_all_boards(
@@ -65,12 +66,7 @@ def scrape_jobs_node(state: CVPipelineState) -> dict[str, Any]:
     latest_run_path = Path("data/latest_run_jobs.json")
     latest_run_path.write_text(json.dumps(serialized_jobs, indent=2), encoding="utf-8")
 
-    # Also save to bayt_jobs.json for backward compatibility if Bayt jobs exist
-    bayt_only = [j for j in cumulative_jobs if j.get("source") == "Bayt.com"]
-    if bayt_only:
-        Path("data/bayt_jobs.json").write_text(json.dumps(bayt_only, indent=2), encoding="utf-8")
-
-    # Also save to linkedin_results.json if LinkedIn jobs or posts exist
+    # Save to linkedin_results.json
     linkedin_only = [j for j in cumulative_jobs if "LinkedIn" in j.get("source", "")]
     if linkedin_only:
         Path("data/linkedin_results.json").write_text(json.dumps(linkedin_only, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -86,7 +82,6 @@ def scrape_jobs_node(state: CVPipelineState) -> dict[str, Any]:
     return {
         "discovered_jobs": cumulative_jobs,
         "newly_added_count": brand_new_count,
-        "bayt_jobs": bayt_only,
         "current_stage": "jobs_scraped",
         "status_messages": [
             f"Node 3 completed: Merged {brand_new_count} brand-new vacancies into cumulative file ({len(cumulative_jobs)} total in database: {summary_str})."

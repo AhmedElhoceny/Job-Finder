@@ -128,8 +128,8 @@ if out_path.exists():
 
     first_app = data["applications"][0]
     check(
-        "First application matches Egypt 100% Senior salary (132,000 EGP)",
-        first_app.get("applied_salary") == 132000.0 and first_app.get("currency") == "EGP",
+        "First application matches Egypt 100% Senior salary floored to 500 (131,500 EGP)",
+        first_app.get("applied_salary") == 131500.0 and first_app.get("currency") == "EGP",
         f"(Got: {first_app.get('applied_salary')} {first_app.get('currency')})"
     )
 
@@ -140,6 +140,161 @@ if out_path.exists():
 graph = build_job_pipeline_graph()
 check("LangGraph contains 'apply_to_jobs' node", "apply_to_jobs" in graph.nodes)
 check("LangGraph contains all 5 pipeline nodes", len(graph.nodes) >= 6)  # 5 user nodes + __start__
+
+# 5. Test Company Blacklist Filtering
+from config.settings import Settings
+from core.utils.company_filter import is_company_blacklisted
+
+test_settings = Settings(company_blacklist="Acme Corp, BadCo , Meta, ")
+check(
+    "Settings.blacklisted_companies parses comma-separated values",
+    test_settings.blacklisted_companies == ["acme corp", "badco", "meta"],
+    f"(Got: {test_settings.blacklisted_companies})",
+)
+check(
+    "Blacklist matches company field case-insensitively",
+    is_company_blacklisted({"company": "ACME Corp Egypt", "title": "Dev"}, test_settings.blacklisted_companies),
+)
+check(
+    "Blacklist matches whole word in post description/title",
+    is_company_blacklisted(
+        {"company": "LinkedIn Recruiter", "title": "Python Dev", "description_snippet": "Join BadCo today"},
+        test_settings.blacklisted_companies,
+    ),
+)
+check(
+    "Blacklist does not false-positive on partial word in description",
+    not is_company_blacklisted(
+        {"company": "GoodTech", "title": "Backend Dev", "description_snippet": "Working with metadata pipelines"},
+        test_settings.blacklisted_companies,
+    ),
+)
+check(
+    "Empty blacklist never blocks jobs",
+    not is_company_blacklisted({"company": "Acme Corp", "title": "Dev"}, []),
+)
+
+# 6. Test max_emails limit in apply_jobs_node
+two_email_jobs = [
+    {
+        "id": "email_post_1",
+        "title": "Python Dev 1",
+        "company": "Company One",
+        "description_snippet": "Send CV to hr@companyone.com",
+        "url": "https://www.linkedin.com/posts/activity-333333",
+        "source": "LinkedIn (Post)",
+        "location": "Cairo, Egypt",
+    },
+    {
+        "id": "email_post_2",
+        "title": "Python Dev 2",
+        "company": "Company Two",
+        "description_snippet": "Send CV to jobs@companytwo.com",
+        "url": "https://www.linkedin.com/posts/activity-444444",
+        "source": "LinkedIn (Post)",
+        "location": "Cairo, Egypt",
+    },
+]
+max_email_res = apply_jobs_node({
+    "discovered_jobs": two_email_jobs,
+    "job_applications_path": test_json_out,
+    "seniority_level": "Senior",
+    "max_emails": 1,
+})
+check(
+    "max_emails=1 stops after 1 email is drafted/sent",
+    (max_email_res.get("drafted_email_count", 0) + max_email_res.get("applied_count", 0)) == 1
+    and len(max_email_res.get("job_applications", [])) == 1,
+    f"(Got drafted={max_email_res.get('drafted_email_count')}, total={len(max_email_res.get('job_applications', []))})",
+)
+if out_path.exists():
+    out_path.unlink()
+
+# 7. Test Email Subject Extraction & Fallback
+from core.email_service import EmailService
+
+svc = EmailService(dry_run=True)
+explicit_email = svc.compose_application_email(
+    job_title="[HR Post] Senior Backend Developer",
+    company="TechCo",
+    post_url="https://linkedin.com/posts/1",
+    candidate_name="Ahmed",
+    candidate_email="ahmed@example.com",
+    candidate_phone="+201000000000",
+    candidate_location="Cairo",
+    seniority_level="Senior",
+    core_skills=["Python"],
+    post_text='Hiring! Send CV to hr@techco.com with Subject: "Backend Dev - Cairo"',
+)
+check(
+    "Uses explicit subject from post when present",
+    explicit_email["subject"] == "Backend Dev - Cairo",
+    f"(Got: {explicit_email['subject']!r})",
+)
+
+fallback_email = svc.compose_application_email(
+    job_title="[HR Post] 🚀 Senior Backend Developer",
+    company="TechCo",
+    post_url="https://linkedin.com/posts/2",
+    candidate_name="Ahmed",
+    candidate_email="ahmed@example.com",
+    candidate_phone="+201000000000",
+    candidate_location="Cairo",
+    seniority_level="Senior",
+    core_skills=["Python"],
+    post_text="Hiring! Send CV to hr@techco.com",
+)
+check(
+    "Falls back to exact job title with no extra words",
+    fallback_email["subject"] == "Senior Backend Developer",
+    f"(Got: {fallback_email['subject']!r})",
+)
+
+# 8. Test Salary Floor to Multiple of 500
+from core.utils.country_detector import _round_salary
+
+check("Floors 5100 to 5000", _round_salary(5100) == 5000.0, f"(Got: {_round_salary(5100)})")
+check("Floors 3800 to 3500", _round_salary(3800) == 3500.0, f"(Got: {_round_salary(3800)})")
+check("Keeps exact 4000 as 4000", _round_salary(4000) == 4000.0, f"(Got: {_round_salary(4000)})")
+
+# 9. Test Already-APPLIED Jobs Are Skipped
+out_path.write_text(json.dumps({
+    "applications": [
+        {"job_id": "already_sent_1", "url": "https://www.linkedin.com/posts/already-sent-1", "status": "APPLIED"}
+    ]
+}), encoding="utf-8")
+dedup_res = apply_jobs_node({
+    "discovered_jobs": [
+        {
+            "id": "already_sent_1",
+            "title": "Already Sent Job",
+            "company": "OldCo",
+            "description_snippet": "Send CV to hr@oldco.com",
+            "url": "https://www.linkedin.com/posts/already-sent-1",
+            "source": "LinkedIn (Post)",
+            "location": "Cairo, Egypt",
+        },
+        {
+            "id": "unsent_job_2",
+            "title": "Unsent Job",
+            "company": "NewCo",
+            "description_snippet": "Send CV to hr@newco.com",
+            "url": "https://www.linkedin.com/posts/unsent-2",
+            "source": "LinkedIn (Post)",
+            "location": "Cairo, Egypt",
+        },
+    ],
+    "job_applications_path": test_json_out,
+    "seniority_level": "Senior",
+})
+processed_ids = [a.get("job_id") for a in dedup_res.get("job_applications", [])]
+check(
+    "Skips already-APPLIED job and processes only unsent job",
+    processed_ids == ["unsent_job_2"],
+    f"(Got: {processed_ids})",
+)
+if out_path.exists():
+    out_path.unlink()
 
 if all_passed:
     print("\nALL APPLYING LEVEL & SKELETON TESTS PASSED!")

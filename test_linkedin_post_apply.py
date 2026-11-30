@@ -17,6 +17,7 @@ if sys.platform == "win32":
 
 from config.settings import get_settings
 from core.email_service import EmailService
+from core.utils.company_filter import is_company_blacklisted
 from core.utils.country_detector import (
     calculate_country_salary_data,
     calculate_job_target_salary,
@@ -114,6 +115,8 @@ def main():
         sys.exit(1)
 
     linkedin_posts = [j for j in all_jobs if "post" in (j.get("source") or "").lower()]
+    if settings.blacklisted_companies:
+        linkedin_posts = [j for j in linkedin_posts if not is_company_blacklisted(j)]
     console.print(f"[cyan]Loaded [bold white]{len(all_jobs)}[/bold white] total jobs. Found [bold white]{len(linkedin_posts)}[/bold white] LinkedIn hiring posts.[/cyan]")
 
     # 3. Find posts that have recruiter email addresses

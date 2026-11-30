@@ -35,6 +35,28 @@ class LinkedInPostsScraper(BaseScraper):
         self.request_delay = request_delay
         self.seen_post_ids: set[str] = set()
 
+    @staticmethod
+    def _fetch_full_post_text(post_url: str) -> str:
+        """Fetches the full public LinkedIn post text from the post URL."""
+        if not post_url or "linkedin.com/" not in post_url:
+            return ""
+        try:
+            resp = requests.get(post_url, impersonate="chrome", timeout=10)
+            if resp.status_code != 200:
+                return ""
+            soup = BeautifulSoup(resp.text, "html.parser")
+            commentary = soup.find(attrs={"data-test-id": "main-feed-activity-card__commentary"})
+            if commentary:
+                text = commentary.get_text(separator=" ", strip=True)
+                if text:
+                    return text
+            og = soup.find("meta", property="og:description") or soup.find("meta", attrs={"name": "description"})
+            if og and og.get("content"):
+                return og["content"].strip()
+        except Exception as e:
+            logger.debug(f"Could not fetch full post text for {post_url}: {e}")
+        return ""
+
     def scrape_keywords(
         self,
         keywords: list[str],
@@ -148,12 +170,15 @@ class LinkedInPostsScraper(BaseScraper):
                             headline = parts[0]
                             author = parts[1]
 
-                        # Extract email if mentioned in snippet
+                        # Extract email if mentioned in RSS snippet; if truncated, fetch full post text
                         clean_desc = BeautifulSoup(raw_desc, "html.parser").get_text(separator=" ", strip=True)
-                        emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", clean_desc)
-                        contact_info = f"Contact: {emails[0]}" if emails else "Apply via LinkedIn Post"
+                        full_post_text = self._fetch_full_post_text(post_url)
+                        effective_desc = full_post_text if len(full_post_text) > len(clean_desc) else clean_desc
 
-                        full_snippet = f"{clean_desc} | {contact_info}"
+                        emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", effective_desc)
+                        contact_info = f"Contact: {', '.join(emails)}" if emails else "Apply via LinkedIn Post"
+
+                        full_snippet = f"{effective_desc} | {contact_info}"
 
                         job = ScrapedJob(
                             id=full_id,
@@ -161,7 +186,7 @@ class LinkedInPostsScraper(BaseScraper):
                             company=author,
                             location="LinkedIn Feed / Remote",
                             date_posted=pub_str,
-                            description_snippet=full_snippet[:400],
+                            description_snippet=full_snippet[:2000],
                             url=post_url,
                             source="LinkedIn (Post)",
                             matched_keyword=kw,
@@ -186,10 +211,24 @@ class LinkedInPostsScraper(BaseScraper):
 
         headers = {
             "Accept": "application/vnd.linkedin.normalized+json+2.1",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Referer": "https://www.linkedin.com/feed/",
             "x-restli-protocol-version": "2.0.0",
         }
-        cookies = {"li_at": self.li_at}
+
+        session = requests.Session(impersonate="chrome")
+        session.cookies.set("li_at", self.li_at.strip('"'), domain=".linkedin.com")
+
+        # Obtain JSESSIONID for csrf-token required by LinkedIn Voyager API
+        try:
+            init_resp = session.get("https://www.linkedin.com/feed/", timeout=12)
+            jsessionid = session.cookies.get("JSESSIONID") or init_resp.cookies.get("JSESSIONID")
+            if not jsessionid:
+                logger.warning("Could not obtain JSESSIONID cookie (li_at may be expired). Falling back to public mode.")
+                return []
+            headers["csrf-token"] = jsessionid.strip('"')
+        except Exception as e:
+            logger.warning(f"Failed to initialize LinkedIn Voyager session ({e}). Falling back to public mode.")
+            return []
 
         for kw in keywords:
             if max_posts is not None and len(posts) >= max_posts:
@@ -197,7 +236,7 @@ class LinkedInPostsScraper(BaseScraper):
 
             url = f"https://www.linkedin.com/voyager/api/search/dash/clusters?q=all&query=hiring%20{urllib.parse.quote_plus(kw)}"
             try:
-                resp = requests.get(url, impersonate="chrome", headers=headers, cookies=cookies, timeout=12)
+                resp = session.get(url, headers=headers, timeout=12)
                 if resp.status_code != 200:
                     logger.warning(f"LinkedIn Voyager returned status {resp.status_code}")
                     return []
@@ -270,9 +309,16 @@ class LinkedInPostsScraper(BaseScraper):
         job_title = job_dict.get("title", "Software Developer")
         company = job_dict.get("company", "LinkedIn Hiring Team")
 
-        # 1. Search for recipient emails in the post content
+        # 1. Search for recipient emails in the post content (fetching full post if snippet was truncated)
         post_text = f"{job_dict.get('title', '')} {job_dict.get('company', '')} {job_dict.get('description_snippet', '')}"
         extracted_emails = EmailService.extract_emails_from_text(post_text)
+
+        if not extracted_emails and "linkedin.com/" in job_url:
+            full_text = self._fetch_full_post_text(job_url)
+            if full_text:
+                job_dict["description_snippet"] = full_text[:2000]
+                post_text = f"{job_title} {company} {full_text}"
+                extracted_emails = EmailService.extract_emails_from_text(post_text)
 
         if not extracted_emails:
             logger.info(f"[LinkedInPostsScraper] No direct email detected in post '{job_title}' (URL: {job_url}).")
@@ -351,6 +397,7 @@ class LinkedInPostsScraper(BaseScraper):
             linkedin_url=linkedin_url,
             github_url=github_url,
             cv_filename=cv_name,
+            post_text=post_text,
         )
 
         # 6. Process email dispatch (Dry-run by default)

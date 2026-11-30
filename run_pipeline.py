@@ -272,6 +272,17 @@ def main():
         choices=["linkedin", "all", "global"],
         help="Target job stream (default: linkedin)",
     )
+    parser.add_argument(
+        "--live-send",
+        action="store_true",
+        help="Actually send real application emails via SMTP in Node 5 (default: safe dry-run)",
+    )
+    parser.add_argument(
+        "--max-emails",
+        type=int,
+        default=None,
+        help="Maximum number of application emails to send/draft in Node 5 (e.g. 1)",
+    )
     args = parser.parse_args()
 
     project_dir = Path(__file__).resolve().parent
@@ -314,6 +325,9 @@ def main():
         "cv_path": str(cv_file),
         "skip_nuextract": args.skip_nuextract,
         "enabled_boards": selected_boards,
+        "live_send": args.live_send,
+        "email_dry_run": not args.live_send,
+        "max_emails": args.max_emails,
     }
 
     thread_id = str(uuid.uuid4())[:8]

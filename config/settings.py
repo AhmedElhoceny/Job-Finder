@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     # Optional LinkedIn session cookie (li_at) for authenticated post access
     linkedin_li_at: str = ""
 
+    # Comma-separated list of company names to ignore during scraping and applying
+    company_blacklist: str = ""
+
     # Wuzzuf Account Credentials (for automated job application)
     wuzzuf_email: str = ""
     wuzzuf_username: str = ""
@@ -45,6 +48,10 @@ class Settings(BaseSettings):
     @property
     def absolute_db_path(self) -> Path:
         return self.base_dir / self.database_path
+
+    @property
+    def blacklisted_companies(self) -> list[str]:
+        return [c.strip().lower() for c in self.company_blacklist.split(",") if c.strip()]
 
 
 @lru_cache

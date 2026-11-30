@@ -3,6 +3,7 @@ from typing import Any, Optional
 
 from core.database import JobDatabase
 from core.models.job import ScrapedJob
+from core.utils.company_filter import is_company_blacklisted
 from scrapers.linkedin_scraper import LinkedInScraper
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,10 @@ class MultiBoardJobScraper:
             text_to_check = f"{job.title} {job.description_snippet}".lower()
             if any(neg in text_to_check for neg in negative_kws):
                 logger.debug(f"Filtered out '{job.title}' by negative keyword.")
+                continue
+
+            if is_company_blacklisted(job):
+                logger.debug(f"Filtered out '{job.title}' at '{job.company}' by company blacklist.")
                 continue
 
             filtered_jobs.append(job)

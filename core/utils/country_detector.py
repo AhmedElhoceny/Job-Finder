@@ -403,13 +403,9 @@ def format_currency_amount(amount: float, currency: str, period: str) -> str:
 
 
 def _round_salary(amount: float) -> float:
-    """Rounds salary amounts to clean, professional increments."""
-    if amount > 50000:
-        return float(round(amount, -3))
-    elif amount > 5000:
-        return float(round(amount, -2))
-    elif amount > 500:
-        return float(round(amount, -1))
+    """Floors salary amounts down to the nearest multiple of 500 (e.g., 5100 -> 5000)."""
+    if amount >= 500:
+        return float((int(amount) // 500) * 500)
     return float(round(amount, 2))
 
 

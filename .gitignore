@@ -17,6 +17,8 @@ ENV/
 *.sqlite
 *.sqlite3
 data/jobs.db
+data/linkedin_browser_profile/
+data/linkedin_auth.json
 
 # Generated resumes & cover letters
 data/generated/

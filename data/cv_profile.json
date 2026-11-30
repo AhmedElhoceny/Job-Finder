@@ -1,0 +1,164 @@
+{
+  "candidate_name": "Ahmed Elhoceny",
+  "contact_email": "ahmedelhoceny741@gmail.com",
+  "contact_phone": "+20 1036746013",
+  "location": "Cairo, Egypt",
+  "seniority_level": "Senior",
+  "estimated_years_of_experience": 5.0,
+  "current_or_target_roles": [
+    "Senior Backend Engineer",
+    "Senior Software Developer",
+    "Senior .NET Developer",
+    "Senior Java Developer",
+    "Senior Full Stack Engineer"
+  ],
+  "core_skills": [
+    "ASP.NET Core",
+    "Spring Boot",
+    "C#",
+    "Java",
+    "Microservices",
+    "Clean Architecture",
+    "SQL Server",
+    "PostgreSQL",
+    "REST APIs"
+  ],
+  "secondary_skills": [
+    "Angular",
+    "React",
+    "Django",
+    "Node.js",
+    "Nest.js",
+    "Docker",
+    "Kubernetes",
+    "Azure",
+    "AWS",
+    "Elasticsearch",
+    "GraphQL",
+    "SignalR"
+  ],
+  "domains_and_industries": [
+    "Enterprise Software",
+    "eKYC & Identity Verification",
+    "Facility Management",
+    "FinTech & Invoice Systems",
+    "EdTech"
+  ],
+  "search_keywords": [
+    "ASP.NET Core",
+    "Spring Boot",
+    "C#",
+    "Java",
+    "Microservices",
+    "Backend Developer",
+    "Full Stack Engineer",
+    "Clean Architecture",
+    "PostgreSQL",
+    "SQL Server",
+    "Docker",
+    "Azure",
+    "Elasticsearch",
+    "REST API"
+  ],
+  "search_queries": [
+    "Senior Backend Engineer ASP.NET Core",
+    "Senior Software Developer Spring Boot",
+    "Senior .NET Developer remote",
+    "Senior Java Backend Engineer",
+    "Senior Full Stack Developer ASP.NET Angular",
+    "Senior Backend Engineer Microservices remote",
+    "Senior C# Software Engineer"
+  ],
+  "negative_keywords": [
+    "Junior",
+    "Intern",
+    "Entry Level",
+    "PHP",
+    "Ruby",
+    "Swift",
+    "iOS Developer",
+    "Android Developer",
+    "Flutter"
+  ],
+  "professional_summary": "Senior Software Developer with 5+ years of experience specializing in high-throughput enterprise applications, clean architecture, and microservices. Expert in backend ecosystems using ASP.NET Core and Spring Boot alongside modern cloud frameworks and data optimization. Proven track record in delivery across identity verification, enterprise workflow automation, and data processing platforms.",
+  "nuextract_raw": {
+    "name": "Ahmed Elhoceny",
+    "email": "ahmedelhoceny741@gmail.com",
+    "phone": "+20 1036746013",
+    "website": "https://www.linkedin.com/in/ahmed-elhoceny-3181a117b",
+    "skills": [
+      "C#",
+      "Java",
+      "Python",
+      "TypeScript",
+      "JavaScript",
+      "SQL",
+      "C++",
+      "ASP.NET Core",
+      "Spring Boot",
+      "Node.js",
+      "Nest.js",
+      "Django",
+      "Angular",
+      "React",
+      "SQL Server",
+      "PostgreSQL",
+      "MongoDB",
+      "Oracle",
+      "MySQL",
+      "Entity Framework",
+      "Dapper",
+      "JPA",
+      "MyBatis",
+      "SignalR",
+      "Firebase Cloud Messaging",
+      "Pusher",
+      "Docker",
+      "Kubernetes",
+      "Jenkins",
+      "Azure",
+      "AWS",
+      "Microservices",
+      "REST",
+      "GraphQL",
+      "System Design",
+      "CI/CD",
+      "Clean Architecture"
+    ],
+    "experience": [
+      {
+        "title": "Senior Software Developer",
+        "company": "FlairsTech",
+        "duration": "Mar 2025 – Present"
+      },
+      {
+        "title": "Senior Software Developer",
+        "company": "LuminSoft",
+        "duration": "Sep 2024 – Mar 2025"
+      },
+      {
+        "title": "Backend Developer",
+        "company": "Link Development",
+        "duration": "Jun 2023 – Sep 2024"
+      },
+      {
+        "title": "Backend Developer",
+        "company": "Turn Digital",
+        "duration": "Feb 2021 – Jun 2023"
+      }
+    ],
+    "education": [
+      {
+        "degree": "Bachelor of Computer Engineering",
+        "institution": null,
+        "year": "2018 – 2022"
+      }
+    ],
+    "other_details": [
+      "Simplex Education Project",
+      "Injaz Digital YouTube Data Ingestion",
+      "Enterprise ERP System Project"
+    ]
+  },
+  "raw_text": "Ahmed Elhoceny\nSenior Software Developer\n ahmedelhoceny741@gmail.com | ■ +20 1036746013\n LinkedIn: https://www.linkedin.com/in/ahmed-elhoceny-3181a117b | \nProfessional Experience\nFlairsTech - Senior Software Developer | Mar 2025 – Present  (Hybrid) – Cairo, Egypt \nWorking on enterprise-scale solutions for the Palantir project, focusing on complex data-driven systems and\nplatform integrations.\nImproving overall code quality by applying clean architecture principles, refactoring legacy components, and\nenforcing best practices.\nDesigning and enhancing APIs to support new software features and evolving business requirements.\nCollaborating with distributed teams to deliver reliable, maintainable, and scalable solutions within strict enterprise\nstandards.\nContributing to architectural decisions to ensure system extensibility and long-term sustainability.\n--------------------------------------------------------------------------------------------------------------------------------------------------------------\nLuminSoft - Senior Software Developer | Sep 2024 – Mar 2025  (Hybrid) – Cairo, Egypt \n  • Working on an AI-powered eKYC solution for onboarding and identity verification.\n  • Contributed to clean architecture design and integration with advanced AI SDKs.\n  • Focused on building scalable APIs and improving deployment pipelines.\n--------------------------------------------------------------------------------------------------------------------------------------------------------------\nLink Development - Backend Developer | Jun 2023 – Sep 2024 (Hybrid) – Cairo, Egypt \n • Worked on the CountBig project, focusing on data processing optimization for large-scale datasets.\n• Improved query performance and backend workflows by applying SQL optimization and caching strategies.\n• Designed APIs for high-volume data exchange, ensuring scalability and fault tolerance.\n• Collaborated with cross-functional teams to align backend performance with business goals.\n--------------------------------------------------------------------------------------------------------------------------------------------------------------\nTurn Digital - Backend Developer | Feb 2021 – Jun 2023 (On-site) – Cairo, Egypt\n• Developed and enhanced a facility management system, optimizing warehouse and delivery operations.\n• Designed the backend for an invoice management system, handling collections and payment workflows.\n• Participated in system design of an automation platform for the Egyptian Ministry of Awqaf.\n• Contributed to architectural improvements, applying design patterns and microservices principles.\n GitHub: https://github.com/AhmedElhoceny\nMotivated and detail-oriented Full Stack Developer with 5+ years of experience in building scalable applications and\ncloud-native Solutions Skilled in ASP.NET Core, Spring Boot , Django, Angular, React and Microservices\nArchitecture. Proven expertise in data processing optimization, system design, and backend performance tuning. Strong\ncollaborator with a passion for delivering maintainable, secure, and high-performing solutions.\n■\n■ ■\nProfessional Summary\nTechnical Side Projects\nSimplex Education (Germany)\n Developed a comprehensive education management system using Spring Boot as the backend framework and\nAngular as the frontend interface. The system connected to a PostgreSQL database with ORM-based\npersistence. Additionally, we integrated Elasticsearch to handle full-text search capabilities across student records\nand course materials. This project enhanced scalability and provided advanced search and reporting functionalities,\nwhich were crucial for managing a large volume of educational data efficiently.\n------------------------------------------------------------------------------------------------------------------------------------------------------------\nInjaz Digital\n Implemented a YouTube Claims Data Processing System designed to retrieve and process large sets of claim data\nfrom YouTube APIs in the background. The project required handling high-throughput data ingestion pipelines and\nperforming heavy data transformations including filtering, aggregation, and deduplication. The results were later\nvisualized through custom dashboards for business stakeholders, enabling insights into claim trends, copyright\nmanagement, and revenue analysis. \n------------------------------------------------------------------------------------------------------------------------------------------------------------\nERP System\n Designed and developed a full-fledged ERP solution that included modules for finance, HR, and inventory\nmanagement. The project was complex due to the need to capture diverse business rules across departments. This\nincluded implementing multi-layered authorization, workflow automation, and integration with external systems.\nThe system emphasized modularity and scalability, ensuring it could adapt to different business processes and\norganizational needs. Special attention was given to data consistency, reporting accuracy, and performance\noptimization across interdependent modules.\nTechnical Skills\n• Languages: C# , Java, Python, TypeScript, JavaScript, SQL, C++\n• Backend: ASP.NET Core, Spring Boot, Node.js, Nest.js, Django \n• Frontend: Angular, React\n• Databases: SQL Server, PostgreSQL, MongoDB, Oracle, MySQL\n• ORMs: Entity Framework, Dapper, JPA, MyBatis \n• Messaging & Realtime: SignalR, Firebase Cloud Messaging, Pusher \n• DevOps/Tools: Docker, Kubernetes, Jenkins, Azure , AWS \n• Architecture & Practices: Microservices, REST, GraphQL, System Design, CI/CD, Clean ArchitectureEducation\nEducation\nBachelor of Computer Engineering\n 2018 – 2022"
+}

@@ -45,7 +45,10 @@ class CVPipelineState(TypedDict, total=False):
 
     # 7. Node 5: Job Application Dispatcher Output
     auto_submit: bool
+    live_send: bool
+    email_dry_run: bool
     max_apply_jobs: Optional[int]
+    max_emails: Optional[int]
     job_applications: Optional[list[dict[str, Any]]]
     job_applications_path: Optional[str]
     applied_count: Optional[int]

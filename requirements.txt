@@ -29,3 +29,6 @@ langchain-core>=0.3.0
 curl-cffi>=0.7.0
 beautifulsoup4>=4.12.0
 httpx>=0.27.0
+
+# Browser Automation (LinkedIn Jobs Easy Apply)
+playwright>=1.48.0

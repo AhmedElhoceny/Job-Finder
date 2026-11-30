@@ -49,6 +49,25 @@ class EmailService:
                 cleaned.append(low)
         return cleaned
 
+    @staticmethod
+    def extract_subject_from_text(text: str) -> Optional[str]:
+        """Extracts an explicitly requested email subject from a job post, if present."""
+        if not text:
+            return None
+
+        patterns = [
+            r'(?:mention|put|write|use|include)\s+["“\']([^"”\'\n]{2,100})["”\']\s+(?:in|as)\s+(?:the\s+)?subject',
+            r'(?:email\s+)?subject(?:\s+line)?\s*(?::|-|=|\bas\b)\s*["“\']([^"”\'\n]{2,100})["”\']',
+            r'(?:email\s+)?subject(?:\s+line)?\s*(?::|=)\s*([^\n|.;]{2,100})',
+        ]
+        for pattern in patterns:
+            m = re.search(pattern, text, flags=re.IGNORECASE)
+            if m:
+                val = m.group(1).strip().strip('"\'“”.,;:')
+                if val and not val.lower().startswith("to "):
+                    return val
+        return None
+
     def resolve_cv_path(self, explicit_path: Optional[str | Path] = None) -> Optional[Path]:
         """Finds the candidate's CV document (PDF or DOCX)."""
         if explicit_path:
@@ -92,91 +111,58 @@ class EmailService:
         linkedin_url: Optional[str] = None,
         github_url: Optional[str] = None,
         cv_filename: str = "Adel_Salah_CV.pdf",
+        post_text: Optional[str] = None,
     ) -> dict[str, str]:
         """Generates a professional email subject, plain text body, and HTML body."""
         clean_title = re.sub(r"^\[HR Post\]\s*", "", job_title).strip()
         clean_title = re.sub(r"^[🚀🚨📢🔥✨]\s*", "", clean_title).strip()
-        # Truncate title in subject if excessively long
-        subject_title = clean_title if len(clean_title) <= 50 else f"{clean_title[:47]}..."
 
-        subject = f"Application for {subject_title} - {candidate_name} ({seniority_level})"
+        requested_subject = self.extract_subject_from_text(post_text or "")
+        subject = requested_subject if requested_subject else clean_title
 
         top_skills_str = ", ".join(core_skills[:5]) if core_skills else "Python, Full-Stack Development, APIs"
 
-        salary_note = ""
+        is_generic_company = not company or company.strip().lower() in {
+            "linkedin recruiter / hiring team",
+            "unknown employer",
+            "linkedin",
+        }
+        role_phrase = f"the {clean_title} role" if is_generic_company else f"the {clean_title} role at {company}"
+
+        salary_line = ""
         if applied_salary and currency:
-            salary_note = f"\n• Targeted Compensation Expectation: {applied_salary:,.0f} {currency}"
+            salary_line = f"\nExpected salary: {applied_salary:,.0f} {currency}/month."
 
-        links_section = ""
-        if linkedin_url:
-            links_section += f"\n• LinkedIn: {linkedin_url}"
-        if github_url:
-            links_section += f"\n• GitHub: {github_url}"
+        links = [u for u in (linkedin_url, github_url) if u]
+        links_line = f"\n{' | '.join(links)}" if links else ""
 
-        body_text = f"""Dear Hiring Team / Recruiter,
+        body_text = f"""Hi,
 
-I hope this email finds you well.
+I saw your LinkedIn post about {role_phrase} and would like to apply.
 
-I came across your LinkedIn hiring post regarding the {clean_title} role at {company}, and I am writing to submit my application.
+I'm a {seniority_level} Software Engineer with experience in {top_skills_str}. My CV ({cv_filename}) is attached.{salary_line}
 
-With my background as a {seniority_level} Software Engineer specializing in {top_skills_str}, I am confident in my ability to immediately add value to your engineering team.
-
-Key Highlights of My Experience:
-• Core Expertise: {top_skills_str}
-• Proven track record of architecting, deploying, and maintaining scalable web applications and APIs.
-• Strong experience working in cross-functional, agile, and distributed engineering environments.{salary_note}
-
-I have attached my updated CV ({cv_filename}) for your review. I would welcome the opportunity to discuss how my skill set aligns with your requirements.
-
-Thank you for your time and consideration.
-
-Best regards,
-
+Thanks,
 {candidate_name}
-{candidate_phone}
-{candidate_email}
-{candidate_location}{links_section}
-"""
+{candidate_phone} | {candidate_email}{links_line}"""
 
-        body_html = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px; }}
-    .container {{ max-width: 650px; margin: 0 auto; padding: 20px; }}
-    .header {{ font-size: 17px; font-weight: bold; color: #111827; margin-bottom: 16px; }}
-    .highlights {{ background-color: #f3f4f6; border-left: 4px solid #3b82f6; padding: 12px 18px; margin: 16px 0; border-radius: 4px; }}
-    .highlights ul {{ margin: 0; padding-left: 20px; }}
-    .footer {{ margin-top: 24px; padding-top: 16px; border-top: 1px solid #e5e7eb; color: #4b5563; }}
-  </style>
-</head>
-<body>
-  <div class="container">
-    <p>Dear Hiring Team / Recruiter,</p>
-    <p>I hope this email finds you well.</p>
-    <p>I came across your LinkedIn hiring post regarding the <strong>{clean_title}</strong> role at <strong>{company}</strong>, and I am writing to submit my application.</p>
-    <div class="highlights">
-      <strong>Key Highlights of My Experience:</strong>
-      <ul>
-        <li><strong>Core Tech Stack:</strong> {top_skills_str}</li>
-        <li><strong>Engineering Impact:</strong> Proven experience designing, building, and delivering scalable, high-performance web applications and robust APIs.</li>
-        <li><strong>Collaborative Delivery:</strong> Track record of thriving in collaborative, cross-functional and remote engineering teams.</li>
-      </ul>
-    </div>
-    <p>I have attached my updated CV (<strong>{cv_filename}</strong>) for your review. I would welcome the opportunity to discuss how my background and technical capabilities can contribute to your engineering objectives.</p>
-    <p>Thank you very much for your time and consideration.</p>
-    <div class="footer">
-      <strong>{candidate_name}</strong><br>
-      {candidate_phone} &bull; <a href="mailto:{candidate_email}">{candidate_email}</a><br>
-      {candidate_location}
-      {"<br><a href='" + linkedin_url + "'>LinkedIn Profile</a>" if linkedin_url else ""}
-      {" &bull; <a href='" + github_url + "'>GitHub</a>" if github_url else ""}
-    </div>
-  </div>
-</body>
-</html>
-"""
+        links_html = " | ".join(
+            f'<a href="{u}">{"LinkedIn" if "linkedin" in u.lower() else "GitHub" if "github" in u.lower() else u}</a>'
+            for u in links
+        )
+        salary_html = f"<p>Expected salary: {applied_salary:,.0f} {currency}/month.</p>" if (applied_salary and currency) else ""
+        links_html_block = f"<br>{links_html}" if links_html else ""
+
+        body_html = f"""<div style="font-family: Arial, sans-serif; font-size: 14px; color: #222; line-height: 1.5;">
+  <p>Hi,</p>
+  <p>I saw your LinkedIn post about {role_phrase} and would like to apply.</p>
+  <p>I'm a {seniority_level} Software Engineer with experience in {top_skills_str}. My CV ({cv_filename}) is attached.</p>
+  {salary_html}
+  <p>Thanks,<br>
+  {candidate_name}<br>
+  {candidate_phone} | <a href="mailto:{candidate_email}">{candidate_email}</a>{links_html_block}</p>
+</div>"""
+
         return {
             "subject": subject,
             "body_text": body_text.strip(),

@@ -6,7 +6,9 @@ from typing import Any, Optional
 
 from config.settings import get_settings
 from core.database import JobDatabase
+from core.email_service import EmailService
 from core.models.job_application import JobApplicationRecord, JobApplicationSummary
+from core.utils.company_filter import is_company_blacklisted
 from core.utils.country_detector import resolve_job_country
 from pipeline.state import CVPipelineState
 from scrapers.applier_dispatcher import ApplierDispatcher
@@ -30,6 +32,7 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
     )
     auto_submit = state.get("auto_submit", False)
     max_apply_jobs = state.get("max_apply_jobs", 50)
+    max_emails = state.get("max_emails")
 
     # 1. Load candidate profile and target roles
     candidate_profile = state.get("cv_profile") or {}
@@ -81,14 +84,70 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
 
     # Prioritize LinkedIn Recruiter Posts and ignore formal LinkedIn Jobs for now
     post_jobs = [j for j in jobs if "post" in (j.get("source") or "").lower()]
-    if post_jobs:
-        jobs_to_process = post_jobs[:max_apply_jobs]
-        logger.info(f"[Node 5] Focusing on {len(jobs_to_process)} LinkedIn Hiring Posts (ignoring formal job listings for now).")
-    else:
-        jobs_to_process = jobs[:max_apply_jobs] if max_apply_jobs else jobs
+    candidate_jobs = post_jobs if post_jobs else jobs
+
+    if settings.blacklisted_companies:
+        before_count = len(candidate_jobs)
+        candidate_jobs = [j for j in candidate_jobs if not is_company_blacklisted(j)]
+        skipped = before_count - len(candidate_jobs)
+        if skipped:
+            logger.info(f"[Node 5] Skipped {skipped} job(s) matching COMPANY_BLACKLIST.")
 
     dispatcher = ApplierDispatcher(request_delay=0.5)
     db = JobDatabase()
+
+    # Skip jobs already marked APPLIED in SQLite or previous job_applications.json so they are never sent twice
+    already_applied_urls: set[str] = set()
+    already_applied_ids: set[str] = set()
+    try:
+        with db._get_connection() as conn:
+            rows = conn.execute("SELECT id, url FROM jobs WHERE status = 'APPLIED'").fetchall()
+            for r in rows:
+                if r[0]:
+                    already_applied_ids.add(str(r[0]))
+                if r[1]:
+                    already_applied_urls.add(str(r[1]))
+    except Exception as e:
+        logger.debug(f"Could not query applied jobs from DB: {e}")
+
+    if output_path.exists():
+        try:
+            prev_data = json.loads(output_path.read_text(encoding="utf-8"))
+            for prev_app in prev_data.get("applications", []):
+                if prev_app.get("status") == "APPLIED":
+                    if prev_app.get("job_id"):
+                        already_applied_ids.add(str(prev_app["job_id"]))
+                    if prev_app.get("url"):
+                        already_applied_urls.add(str(prev_app["url"]))
+        except Exception as e:
+            logger.debug(f"Could not read previous {output_path}: {e}")
+
+    if already_applied_ids or already_applied_urls:
+        before_dedup = len(candidate_jobs)
+        candidate_jobs = [
+            j for j in candidate_jobs
+            if str(j.get("id", "")) not in already_applied_ids
+            and str(j.get("url", "")) not in already_applied_urls
+        ]
+        skipped_applied = before_dedup - len(candidate_jobs)
+        if skipped_applied:
+            logger.info(f"[Node 5] Skipped {skipped_applied} already-APPLIED job(s).")
+
+    # Prioritize posts that actually contain a recruiter email so [:max_apply_jobs] never cuts them off
+    with_email = []
+    without_email = []
+    for j in candidate_jobs:
+        text = f"{j.get('title', '')} {j.get('company', '')} {j.get('description_snippet', '')}"
+        if EmailService.extract_emails_from_text(text):
+            with_email.append(j)
+        else:
+            without_email.append(j)
+    ordered_jobs = with_email + without_email
+
+    jobs_to_process = ordered_jobs[:max_apply_jobs] if max_apply_jobs else ordered_jobs
+    logger.info(
+        f"[Node 5] Queued {len(jobs_to_process)} unsent job(s) ({len(with_email)} with direct recruiter emails)."
+    )
 
     application_records: list[JobApplicationRecord] = []
     applied_count = 0
@@ -173,6 +232,10 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
                 conn.commit()
         except Exception as e:
             logger.debug(f"Could not update status in DB for job {rec.job_id}: {e}")
+
+        if max_emails is not None and (applied_count + drafted_count) >= max_emails:
+            logger.info(f"[Node 5] Reached max_emails limit ({max_emails}). Stopping further email dispatches.")
+            break
 
     # 4. Save results to data/job_applications.json
     output_path.parent.mkdir(parents=True, exist_ok=True)

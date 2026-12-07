@@ -120,8 +120,6 @@ class EmailService:
         requested_subject = self.extract_subject_from_text(post_text or "")
         subject = requested_subject if requested_subject else clean_title
 
-        top_skills_str = ", ".join(core_skills[:5]) if core_skills else "Python, Full-Stack Development, APIs"
-
         is_generic_company = not company or company.strip().lower() in {
             "linkedin recruiter / hiring team",
             "unknown employer",
@@ -140,7 +138,7 @@ class EmailService:
 
 I saw your LinkedIn post about {role_phrase} and would like to apply.
 
-I'm a {seniority_level} Software Engineer with experience in {top_skills_str}. My CV ({cv_filename}) is attached.{salary_line}
+My CV ({cv_filename}) is attached.{salary_line}
 
 Thanks,
 {candidate_name}
@@ -156,7 +154,7 @@ Thanks,
         body_html = f"""<div style="font-family: Arial, sans-serif; font-size: 14px; color: #222; line-height: 1.5;">
   <p>Hi,</p>
   <p>I saw your LinkedIn post about {role_phrase} and would like to apply.</p>
-  <p>I'm a {seniority_level} Software Engineer with experience in {top_skills_str}. My CV ({cv_filename}) is attached.</p>
+  <p>My CV ({cv_filename}) is attached.</p>
   {salary_html}
   <p>Thanks,<br>
   {candidate_name}<br>

@@ -332,18 +332,26 @@ GULF_COUNTRIES: dict[str, str] = {
 
 def is_job_remote(job: dict[str, Any]) -> bool:
     """Determines whether a job posting allows or specifies remote work."""
-    loc = (job.get("location") or "").lower()
+    raw_loc = (job.get("location") or "").lower()
+    # "LinkedIn Feed / Remote" is a scraper placeholder, not an actual job work-mode
+    loc = "" if "linkedin feed" in raw_loc else raw_loc
     title = (job.get("title") or "").lower()
+    company = (job.get("company") or "").lower()
     desc = (job.get("description_snippet") or "").lower()
-    combined = f"{loc} {title} {desc}"
+    content = f"{loc} {title} {company} {desc}"
 
-    if any(k in combined for k in [
+    onsite_markers = ["work from office", "on-site", "onsite", "in-office", "in office"]
+    remote_markers = [
         "remote", "work from home", "wfh", "telecommute", "worldwide",
-        "anywhere", "virtual", "عن بعد", "العمل عن بعد"
-    ]):
+        "anywhere", "virtual", "عن بعد", "العمل عن بعد",
+    ]
+
+    if any(k in content for k in onsite_markers) and not any(k in f"{title} {loc}" for k in ["remote", "wfh"]):
+        return False
+
+    if any(k in content for k in remote_markers):
         return True
-    if "linkedin feed" in loc:
-        return True
+
     return False
 
 
@@ -351,6 +359,7 @@ def resolve_job_country(job: dict[str, Any]) -> str:
     """Determines the country of a job posting based on its location, source, title, and description."""
     loc = (job.get("location") or "").lower()
     title = (job.get("title") or "").lower()
+    company = (job.get("company") or "").lower()
     desc = (job.get("description_snippet") or "").lower()
     source = (job.get("source") or "").lower()
 
@@ -367,8 +376,8 @@ def resolve_job_country(job: dict[str, Any]) -> str:
         if s_kw in source:
             return country
 
-    # 3. Check combined title + description text
-    combined = f"{title} {desc}"
+    # 3. Check combined title + company + description text
+    combined = f"{title} {company} {desc}"
     for country, keywords in COUNTRY_RULES:
         if country == "Remote / Global":
             continue
@@ -417,68 +426,56 @@ def calculate_job_target_salary(
     """Calculates the target application salary and currency for a specific job posting.
 
     Core Business Rules:
-    1. Egypt:
-       - Currency: EGP (local currency)
-       - Applying Rate: 100% of Average Expected Salary (no discount)
-    2. Gulf / GCC (UAE, Saudi Arabia, Qatar, Kuwait, Oman, Bahrain):
-       - If Remote: Currency: USD at 60%
-       - If Onsite / Hybrid: Currency: Local Gulf Currency (AED, SAR, etc.) at 80%
-    3. All Other Countries (or Remote / Global):
-       - Currency: USD (Dollar)
-       - If Remote: Applying Rate at 60%
-       - If Onsite / Hybrid: Applying Rate at 80%
+    1. Egypt (Onsite / Hybrid / Remote): 90,000 EGP / month
+    2. Gulf / GCC:
+       - Saudi Arabia: 15,000 SAR / month
+       - UAE: 15,000 AED / month
+       - Other Gulf (Qatar, Kuwait, Oman, Bahrain): 80% of Senior Software Developer avg in local currency
+    3. Rest of the World (and Remote / Global):
+       - Remote: 2,000 USD / month
+       - Onsite / Hybrid: 80% of Senior Software Developer avg in USD
     """
     country = resolve_job_country(job)
     is_remote = is_job_remote(job) or country == "Remote / Global"
-    multiplier = get_seniority_multiplier(seniority_level)
+    senior_mult = SENIORITY_MULTIPLIERS["senior"]
 
-    if estimated_experience is not None and estimated_experience > 0:
-        if estimated_experience < 2:
-            multiplier = min(multiplier, 0.75)
-        elif estimated_experience > 7:
-            multiplier = max(multiplier, 1.6)
-
-    # 1. Egypt Rule: 100% in EGP
+    # 1. Egypt Rule: 90,000 EGP (onsite, hybrid, or remote)
     if country == "Egypt":
-        bench = COUNTRY_MARKET_BENCHMARKS["Egypt"]
         currency = "EGP"
         period = "monthly"
-        avg_expected = _round_salary(bench["mid_base"] * multiplier)
-        ratio = 1.00  # Egypt send 100%
-        applied_salary = _round_salary(avg_expected * ratio)
+        avg_expected = 90000.0
+        ratio = 1.00
+        applied_salary = 90000.0
 
-    # 2. Gulf Rule: Local currency at 80% if onsite, or USD at 60% if remote
+    # 2. Gulf Rule: 15,000 SAR/AED for KSA/UAE; 80% of Senior avg in local currency for other Gulf
     elif country in GULF_COUNTRIES:
-        if is_remote:
-            currency = "USD"
-            period = "monthly"
-            bench = COUNTRY_MARKET_BENCHMARKS["Remote / Global"]
-            avg_expected = _round_salary(bench["mid_base"] * multiplier)
-            ratio = 0.60  # Remote send 60%
-            applied_salary = _round_salary(avg_expected * ratio)
+        currency = GULF_COUNTRIES[country]
+        period = "monthly"
+        if country in ("Saudi Arabia", "United Arab Emirates"):
+            avg_expected = 15000.0
+            ratio = 1.00
+            applied_salary = 15000.0
         else:
-            currency = GULF_COUNTRIES[country]
-            period = "monthly"
             bench = COUNTRY_MARKET_BENCHMARKS[country]
-            avg_expected = _round_salary(bench["mid_base"] * multiplier)
-            ratio = 0.80  # Gulf local onsite send 80%
+            avg_expected = _round_salary(bench["mid_base"] * senior_mult)
+            ratio = 0.80
             applied_salary = _round_salary(avg_expected * ratio)
 
-    # 3. All Other Countries (and Remote / Global): Send in Dollar (USD)
+    # 3. Rest of the World (and Remote / Global): 2,000 USD if remote; 80% Senior avg in USD if onsite/hybrid
     else:
         currency = "USD"
         period = "monthly"
         remote_bench = COUNTRY_MARKET_BENCHMARKS["Remote / Global"]
 
         if is_remote or country == "Remote / Global":
-            avg_expected = _round_salary(remote_bench["mid_base"] * multiplier)
-            ratio = 0.60  # Remote send 60%
-            applied_salary = _round_salary(avg_expected * ratio)
+            avg_expected = 2000.0
+            ratio = 1.00
+            applied_salary = 2000.0
         else:
             bench = COUNTRY_MARKET_BENCHMARKS.get(country, remote_bench)
             monthly_base_usd = (bench["mid_base"] if bench["period"] == "monthly" else bench["mid_base"] / 12.0) * bench["usd_rate"]
-            avg_expected = _round_salary(monthly_base_usd * multiplier)
-            ratio = 0.80  # Non-remote send 80% in USD
+            avg_expected = _round_salary(monthly_base_usd * senior_mult)
+            ratio = 0.80
             applied_salary = _round_salary(avg_expected * ratio)
 
     avg_formatted = format_currency_amount(avg_expected, currency, period)
@@ -506,63 +503,61 @@ def calculate_country_salary_data(
 ) -> dict[str, Any]:
     """Calculates country benchmark salary:
 
-    - Egypt: 100% in EGP
-    - Gulf: 80% in local currency (plus 60% remote USD rate)
-    - All others & Remote: in USD (80% onsite, 60% remote)
+    - Egypt: 90,000 EGP / month (onsite, hybrid, or remote)
+    - Gulf: 15,000 SAR (KSA), 15,000 AED (UAE), 80% Senior avg local for other Gulf
+    - Rest of the World: 2,000 USD if remote; 80% Senior avg in USD if onsite/hybrid
     """
     bench = COUNTRY_MARKET_BENCHMARKS.get(country, COUNTRY_MARKET_BENCHMARKS["Remote / Global"])
-    multiplier = get_seniority_multiplier(seniority_level)
-
-    if estimated_experience is not None and estimated_experience > 0:
-        if estimated_experience < 2:
-            multiplier = min(multiplier, 0.75)
-        elif estimated_experience > 7:
-            multiplier = max(multiplier, 1.6)
+    senior_mult = SENIORITY_MULTIPLIERS["senior"]
 
     # 1. Egypt
     if country == "Egypt":
         currency = "EGP"
         period = "monthly"
-        avg_expected = _round_salary(bench["mid_base"] * multiplier)
-        ratio = 1.00  # Egypt send 100%
-        applied_salary = _round_salary(avg_expected * ratio)
-        remote_applied = applied_salary
+        avg_expected = 90000.0
+        ratio = 1.00
+        applied_salary = 90000.0
+        remote_applied = 90000.0
         remote_applied_fmt = format_currency_amount(remote_applied, currency, period)
 
     # 2. Gulf Countries
     elif country in GULF_COUNTRIES:
         currency = GULF_COUNTRIES[country]
         period = "monthly"
-        avg_expected = _round_salary(bench["mid_base"] * multiplier)
-        ratio = 0.80  # Local onsite 80%
-        applied_salary = _round_salary(avg_expected * ratio)
-
-        remote_avg_usd = _round_salary(COUNTRY_MARKET_BENCHMARKS["Remote / Global"]["mid_base"] * multiplier)
-        remote_applied = _round_salary(remote_avg_usd * 0.60)
-        remote_applied_fmt = f"{remote_applied:,.0f} USD / month (60% Remote)"
+        if country in ("Saudi Arabia", "United Arab Emirates"):
+            avg_expected = 15000.0
+            ratio = 1.00
+            applied_salary = 15000.0
+            remote_applied = 15000.0
+            remote_applied_fmt = format_currency_amount(remote_applied, currency, period)
+        else:
+            avg_expected = _round_salary(bench["mid_base"] * senior_mult)
+            ratio = 0.80
+            applied_salary = _round_salary(avg_expected * ratio)
+            remote_applied = applied_salary
+            remote_applied_fmt = format_currency_amount(remote_applied, currency, period)
 
     # 3. Remote / Global
     elif country == "Remote / Global":
         currency = "USD"
         period = "monthly"
-        avg_expected = _round_salary(bench["mid_base"] * multiplier)
-        ratio = 0.60  # Remote send 60%
-        applied_salary = _round_salary(avg_expected * ratio)
-        remote_applied = applied_salary
+        avg_expected = 2000.0
+        ratio = 1.00
+        applied_salary = 2000.0
+        remote_applied = 2000.0
         remote_applied_fmt = format_currency_amount(remote_applied, currency, period)
 
-    # 4. All Other Countries (Outside Egypt & Gulf): Send in Dollar (USD)
+    # 4. Rest of the World (Outside Egypt & Gulf): 80% Senior avg in USD onsite, 2,000 USD remote
     else:
         currency = "USD"
         period = "monthly"
         monthly_base_usd = (bench["mid_base"] if bench["period"] == "monthly" else bench["mid_base"] / 12.0) * bench["usd_rate"]
-        avg_expected = _round_salary(monthly_base_usd * multiplier)
-        ratio = 0.80  # Non-remote send 80% in USD
+        avg_expected = _round_salary(monthly_base_usd * senior_mult)
+        ratio = 0.80
         applied_salary = _round_salary(avg_expected * ratio)
 
-        remote_avg_usd = _round_salary(COUNTRY_MARKET_BENCHMARKS["Remote / Global"]["mid_base"] * multiplier)
-        remote_applied = _round_salary(remote_avg_usd * 0.60)
-        remote_applied_fmt = f"{remote_applied:,.0f} USD / month (60% Remote)"
+        remote_applied = 2000.0
+        remote_applied_fmt = "2,000 USD / month (Remote)"
 
     avg_formatted = format_currency_amount(avg_expected, currency, period)
     app_formatted = format_currency_amount(applied_salary, currency, period)

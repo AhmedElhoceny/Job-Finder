@@ -269,8 +269,8 @@ def main():
         "--region",
         type=str,
         default="linkedin",
-        choices=["linkedin", "all", "global"],
-        help="Target job stream (default: linkedin)",
+        choices=["linkedin", "posts", "jobs", "all", "global"],
+        help="Target job stream: posts, jobs (Easy Apply), or all (default: linkedin/posts)",
     )
     parser.add_argument(
         "--live-send",
@@ -281,7 +281,12 @@ def main():
         "--max-emails",
         type=int,
         default=None,
-        help="Maximum number of application emails to send/draft in Node 5 (e.g. 1)",
+        help="Maximum number of application emails/Easy Apply submissions in Node 5 (e.g. 1)",
+    )
+    parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Show visible Chromium browser window during LinkedIn Jobs Easy Apply",
     )
     args = parser.parse_args()
 
@@ -297,8 +302,9 @@ def main():
     region_map = {
         "linkedin": ["LinkedIn Posts"],
         "posts": ["LinkedIn Posts"],
+        "jobs": ["LinkedIn Jobs"],
         "global": ["LinkedIn Posts"],
-        "all": ["LinkedIn Posts"],
+        "all": ["LinkedIn Jobs", "LinkedIn Posts"],
     }
     selected_boards = region_map.get(args.region, ["LinkedIn Posts"])
 
@@ -327,6 +333,7 @@ def main():
         "enabled_boards": selected_boards,
         "live_send": args.live_send,
         "email_dry_run": not args.live_send,
+        "headless": not args.headed,
         "max_emails": args.max_emails,
     }
 

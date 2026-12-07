@@ -128,8 +128,8 @@ if out_path.exists():
 
     first_app = data["applications"][0]
     check(
-        "First application matches Egypt 100% Senior salary floored to 500 (131,500 EGP)",
-        first_app.get("applied_salary") == 131500.0 and first_app.get("currency") == "EGP",
+        "First application matches Egypt 90,000 EGP salary",
+        first_app.get("applied_salary") == 90000.0 and first_app.get("currency") == "EGP",
         f"(Got: {first_app.get('applied_salary')} {first_app.get('currency')})"
     )
 
@@ -292,6 +292,122 @@ check(
     "Skips already-APPLIED job and processes only unsent job",
     processed_ids == ["unsent_job_2"],
     f"(Got: {processed_ids})",
+)
+if out_path.exists():
+    out_path.unlink()
+
+# 10. Test Salary Omitted From Mail Body When Country Cannot Be Detected
+posts_scraper = LinkedInPostsScraper()
+no_country_res = posts_scraper.apply_job(
+    {
+        "id": "no_country_post",
+        "title": "[HR Post] Backend Developer",
+        "company": "UnknownCo",
+        "description_snippet": "Send CV to hr@unknownco.com",
+        "url": "https://www.linkedin.com/posts/no-country-1",
+        "source": "LinkedIn (Post)",
+        "location": "LinkedIn Feed / Remote",
+    },
+    dry_run=True,
+)
+check(
+    "Omits Expected salary from email body when country cannot be detected",
+    "Expected salary:" not in (no_country_res.get("body_preview") or ""),
+    f"(Body: {no_country_res.get('body_preview')!r})",
+)
+
+with_country_res = posts_scraper.apply_job(
+    {
+        "id": "egypt_post",
+        "title": "[HR Post] Backend Developer",
+        "company": "CairoTech",
+        "description_snippet": "Hiring in Cairo, Egypt. Send CV to hr@cairotech.com",
+        "url": "https://www.linkedin.com/posts/egypt-1",
+        "source": "LinkedIn (Post)",
+        "location": "LinkedIn Feed / Remote",
+    },
+    dry_run=True,
+)
+check(
+    "Includes Expected salary in email body when country is detected",
+    "Expected salary: 90,000 EGP" in (with_country_res.get("body_preview") or ""),
+    f"(Body: {with_country_res.get('body_preview')!r})",
+)
+
+# 11. Test Bilingual Query Builder (English + Arabic Equivalents + Egypt/Gulf MENA)
+bilingual = LinkedInPostsScraper.build_bilingual_queries("Senior Software Developer")
+ar_q = next((q for q, lang in bilingual if lang == "AR"), "")
+en_eg_q = next((q for q, lang in bilingual if lang == "EN-EG"), "")
+ar_eg_q = next((q for q, lang in bilingual if lang == "AR-EG"), "")
+check(
+    "Arabic query uses simple plain-text Arabic hiring terms without nested booleans",
+    "مطلوب" in ar_q and "مطور برمجيات" in ar_q and " OR " not in ar_q,
+    f"(Got AR query: {ar_q!r})",
+)
+check(
+    "Includes Egypt & Gulf targeted queries for EN and AR",
+    "Egypt" in en_eg_q and "مصر" in ar_eg_q,
+    f"(Got EN-EG: {en_eg_q!r}, AR-EG: {ar_eg_q!r})",
+)
+
+# 12. Test Step 1: LinkedIn Easy Apply Scraping Params & Board Registration
+jobs_scraper = LinkedInJobsScraper()
+easy_params = jobs_scraper.build_search_params("Backend Developer", "Egypt", easy_apply_only=True)
+all_params = jobs_scraper.build_search_params("Backend Developer", "Egypt", easy_apply_only=False)
+check("Easy Apply search sets f_AL=true", easy_params.get("f_AL") == "true", f"(Got: {easy_params})")
+check("Non-Easy Apply search omits f_AL", "f_AL" not in all_params)
+check("ALL_SUPPORTED_BOARDS includes LinkedIn Jobs", "LinkedIn Jobs" in ALL_SUPPORTED_BOARDS)
+
+# 13. Test Step 2: LinkedIn Easy Apply Field Resolution
+check(
+    "Easy Apply resolves Country dropdown even with leading empty option",
+    jobs_scraper.resolve_field_answer("Country*", {"location": "Cairo, Egypt"}, options=["", "Indonesia", "Egypt", "Others"]) == "Egypt",
+)
+check(
+    "Easy Apply resolves salary expectation",
+    jobs_scraper.resolve_field_answer("Expected Monthly Salary", {}, applied_salary=90000.0) == "90000",
+)
+check(
+    "Easy Apply resolves years of experience",
+    jobs_scraper.resolve_field_answer("How many years of experience do you have with Python?", {"estimated_years_of_experience": 6.2}) == "6",
+)
+check(
+    "Easy Apply resolves Yes/No radio option for work authorization",
+    jobs_scraper.resolve_field_answer("Are you legally authorized to work?", {}, options=["Yes", "No"]) == "Yes",
+)
+check(
+    "Easy Apply resolves notice period",
+    jobs_scraper.resolve_field_answer("What is your notice period in days?", {}) == "30",
+)
+
+# 14. Test Step 3: Node 5 routes LinkedIn Jobs when enabled_boards=['LinkedIn Jobs']
+jobs_only_res = apply_jobs_node({
+    "discovered_jobs": [
+        {
+            "id": "li_post_only",
+            "title": "Post Role",
+            "company": "PostCo",
+            "url": "https://www.linkedin.com/posts/post-1",
+            "source": "LinkedIn (Post)",
+            "location": "Cairo, Egypt",
+        },
+        {
+            "id": "li_job_only",
+            "title": "Formal Job Role",
+            "company": "JobCo",
+            "url": "https://example.com/non-linkedin-job",
+            "source": "LinkedIn (Job)",
+            "location": "Cairo, Egypt",
+        },
+    ],
+    "enabled_boards": ["LinkedIn Jobs"],
+    "job_applications_path": test_json_out,
+})
+routed_ids = [a.get("job_id") for a in jobs_only_res.get("job_applications", [])]
+check(
+    "Node 5 filters to LinkedIn (Job) items when enabled_boards=['LinkedIn Jobs']",
+    routed_ids == ["li_job_only"],
+    f"(Got: {routed_ids})",
 )
 if out_path.exists():
     out_path.unlink()

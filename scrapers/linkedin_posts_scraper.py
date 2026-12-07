@@ -1,9 +1,11 @@
+import hashlib
 import json
 import logging
 import re
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Optional
 from bs4 import BeautifulSoup
 from curl_cffi import requests
@@ -29,11 +31,67 @@ class LinkedInPostsScraper(BaseScraper):
     - Publication dates strictly verified within max_days (<= 30 days)
     """
 
+    ARABIC_HIRING_TERMS = (
+        '(مطلوب OR توظيف OR "فرصة عمل" OR "وظيفة" OR "نبحث عن" OR "مطلوب للعمل" OR "للتعيين")'
+    )
+    ENGLISH_HIRING_TERMS = (
+        '("hiring" OR "we are hiring" OR "looking for" OR "open position" OR "join our team")'
+    )
+    ARABIC_ROLE_EQUIVALENTS: dict[str, list[str]] = {
+        "software developer": ['"مطور برمجيات"', '"مهندس برمجيات"', "مبرمج"],
+        "software engineer": ['"مهندس برمجيات"', '"مطور برمجيات"', "مبرمج"],
+        "backend": ['"باك اند"', '"مطور خلفية"', '"مطور باك اند"', "مبرمج"],
+        "back-end": ['"باك اند"', '"مطور خلفية"', '"مطور باك اند"'],
+        "back end": ['"باك اند"', '"مطور خلفية"', '"مطور باك اند"'],
+        "frontend": ['"فرونت اند"', '"مطور واجهات"'],
+        "front-end": ['"فرونت اند"', '"مطور واجهات"'],
+        "full stack": ['"فول ستاك"', '"مطور شامل"', '"مطور برمجيات"'],
+        "fullstack": ['"فول ستاك"', '"مطور شامل"', '"مطور برمجيات"'],
+        "developer": ["مطور", "مبرمج"],
+        "engineer": ["مهندس", "مطور"],
+        "python": ["بايثون"],
+        "java": ["جافا"],
+        ".net": ['"دوت نت"'],
+        "c#": ['"سي شارب"'],
+        "react": ["رياكت"],
+        "angular": ["أنجولار"],
+        "node": ['"نود جي اس"'],
+        "devops": ['"ديف أوبس"'],
+        "mobile": ['"مطور تطبيقات"', "موبايل"],
+        "flutter": ["فلاتر"],
+    }
+
     def __init__(self, li_at_cookie: Optional[str] = None, request_delay: float = 1.0):
         settings = get_settings()
         self.li_at = li_at_cookie or settings.linkedin_li_at or ""
         self.request_delay = request_delay
         self.seen_post_ids: set[str] = set()
+
+    @classmethod
+    def build_bilingual_queries(cls, keyword: str) -> list[tuple[str, str]]:
+        """Builds simple English and Arabic LinkedIn Content Search queries.
+
+        LinkedIn Content Search returns 0 results for complex nested boolean
+        expressions like '(A OR B) (C OR D)', so we emit clean plain-text queries.
+        """
+        kw_clean = keyword.strip()
+        kw_lower = kw_clean.lower()
+
+        ar_kw = kw_clean
+        for eng_key, equivalents in cls.ARABIC_ROLE_EQUIVALENTS.items():
+            if eng_key in kw_lower and equivalents:
+                ar_kw = equivalents[0].strip('"')
+                break
+
+        return [
+            (f"hiring {kw_clean} Egypt", "EN-EG"),
+            (f"hiring {kw_clean} Dubai", "EN-UAE"),
+            (f"hiring {kw_clean} Saudi", "EN-KSA"),
+            (f"مطلوب {ar_kw} مصر", "AR-EG"),
+            (f"مطلوب {ar_kw} السعودية", "AR-KSA"),
+            (f"مطلوب {ar_kw}", "AR"),
+            (f"hiring {kw_clean}", "EN"),
+        ]
 
     @staticmethod
     def _fetch_full_post_text(post_url: str) -> str:
@@ -66,18 +124,199 @@ class LinkedInPostsScraper(BaseScraper):
         """Scrapes LinkedIn hiring posts matching keywords within max_days (<= 30 days)."""
         posts: list[ScrapedJob] = []
 
-        # 1. If li_at cookie is configured, try authenticated Voyager API first
-        if self.li_at:
-            logger.info("LinkedIn li_at cookie detected. Attempting authenticated feed search...")
+        # 1. Playwright authenticated Content Search (primary method when login_linkedin.py session exists)
+        settings = get_settings()
+        auth_state_path = settings.base_dir / "data" / "linkedin_auth.json"
+        profile_dir = settings.base_dir / "data" / "linkedin_browser_profile"
+        if auth_state_path.exists() or profile_dir.exists():
+            logger.info("LinkedIn Playwright session detected. Scraping directly from LinkedIn (skipping Google RSS & Voyager)...")
             try:
-                auth_posts = self._scrape_voyager_api(keywords=keywords, max_days=max_days, max_posts=max_posts)
-                if auth_posts:
-                    return auth_posts
+                pw_posts = self._scrape_playwright_posts(
+                    keywords=keywords,
+                    max_days=max_days,
+                    max_posts=max_posts,
+                )
+                posts.extend(pw_posts)
+                logger.info(f"Playwright Content Search found {len(pw_posts)} hiring posts.")
+                return posts
             except Exception as e:
-                logger.warning(f"Voyager API search failed ({e}), falling back to public mode.")
+                logger.warning(f"Playwright LinkedIn Content Search failed ({e}). Falling back to public RSS.")
 
-        # 2. Public mode (No login or credentials required)
-        posts = self._scrape_public_posts(keywords=keywords, max_days=max_days, max_posts=max_posts)
+        # 2. Public Google News RSS fallback (only if no Playwright session or Playwright failed)
+        public_posts = self._scrape_public_posts(keywords=keywords, max_days=max_days, max_posts=max_posts)
+        posts.extend(public_posts)
+
+        return posts
+
+    def _scrape_playwright_posts(
+        self,
+        keywords: list[str],
+        max_days: int = 30,
+        max_posts: Optional[int] = None,
+        scroll_pages: int = 8,
+    ) -> list[ScrapedJob]:
+        """Scrapes live LinkedIn Content Search using the saved Playwright session."""
+        from playwright.sync_api import sync_playwright
+
+        settings = get_settings()
+        auth_state_path = settings.base_dir / "data" / "linkedin_auth.json"
+        profile_dir = settings.base_dir / "data" / "linkedin_browser_profile"
+
+        date_filter = "past-month"
+        if max_days <= 1:
+            date_filter = "past-24h"
+        elif max_days <= 7:
+            date_filter = "past-week"
+
+        posts: list[ScrapedJob] = []
+
+        with sync_playwright() as p:
+            browser = None
+            if auth_state_path.exists():
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context(
+                    storage_state=str(auth_state_path),
+                    viewport={"width": 1280, "height": 900},
+                )
+            else:
+                context = p.chromium.launch_persistent_context(
+                    user_data_dir=str(profile_dir),
+                    headless=True,
+                    viewport={"width": 1280, "height": 900},
+                )
+
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+
+                for kw in keywords:
+                    if max_posts is not None and len(posts) >= max_posts:
+                        break
+
+                    search_queries = self.build_bilingual_queries(kw)
+
+                    for raw_q, lang_tag in search_queries:
+                        if max_posts is not None and len(posts) >= max_posts:
+                            break
+
+                        q = urllib.parse.quote(raw_q)
+                        search_url = (
+                            f"https://www.linkedin.com/search/results/content/"
+                            f"?keywords={q}&datePosted=%22{date_filter}%22&sortBy=%22date_posted%22"
+                        )
+                        logger.info(f"Scanning LinkedIn Content Search [{lang_tag}] for '{kw}' ({date_filter})...")
+                        page.goto(search_url, wait_until="domcontentloaded", timeout=25000)
+                        time.sleep(2.5)
+
+                        if "/login" in page.url.lower() or "/checkpoint" in page.url.lower():
+                            logger.warning("LinkedIn Playwright session expired or requires login. Re-run: python login_linkedin.py")
+                            return posts
+
+                        # Scroll and click "Show more results" if present to load deeper feed posts
+                        for _ in range(scroll_pages):
+                            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                            time.sleep(1.5)
+                            try:
+                                show_more = page.locator('button:has-text("Show more results")')
+                                if show_more.count() > 0 and show_more.first.is_visible():
+                                    show_more.first.click()
+                                    time.sleep(1.8)
+                            except Exception:
+                                pass
+
+                        # Extract posts from both classic feed cards and new SDUI listitem cards
+                        extracted = page.evaluate("""() => {
+                            const results = [];
+                            let cards = Array.from(document.querySelectorAll('div[data-urn*="urn:li:activity:"], div.feed-shared-update-v2'));
+                            if (cards.length === 0) {
+                                cards = Array.from(document.querySelectorAll('div[role="listitem"]'));
+                            }
+                            cards.forEach(card => {
+                                const text = (card.innerText || '').trim();
+                                if (!text || text.length < 40) return;
+
+                                const urn = card.getAttribute('data-urn') || card.getAttribute('data-chameleon-result-urn') || '';
+                                const urnMatch = urn.match(/urn:li:activity:(\\d+)/) || (card.innerHTML || '').match(/urn:li:activity:(\\d+)/);
+                                const activityId = urnMatch ? urnMatch[1] : '';
+
+                                let author = '';
+                                const authorEl = card.querySelector('.update-components-actor__name, .feed-shared-actor__name, a[href*="/in/"], a[href*="/company/"]');
+                                if (authorEl) {
+                                    author = (authorEl.innerText || '').split('\\n')[0].trim();
+                                }
+                                if (!author) {
+                                    author = 'LinkedIn Recruiter / Hiring Team';
+                                }
+
+                                const profileLinkEl = card.querySelector('a[href*="/in/"], a[href*="/company/"]');
+                                const profileUrl = profileLinkEl ? profileLinkEl.href.split('?')[0] : '';
+
+                                const mailtoEmails = Array.from(card.querySelectorAll('a[href^="mailto:"]'))
+                                    .map(a => a.getAttribute('href').replace(/^mailto:/i, '').split('?')[0].trim())
+                                    .filter(Boolean);
+
+                                const textEl = card.querySelector('.update-components-text, .feed-shared-update-v2__description, .feed-shared-text');
+                                const cleanText = textEl ? textEl.innerText.trim() : text;
+
+                                results.push({ activityId, author, profileUrl, mailtoEmails, text: cleanText });
+                            });
+                            return results;
+                        }""")
+
+                        for item in extracted:
+                            if max_posts is not None and len(posts) >= max_posts:
+                                break
+
+                            raw_text = item.get("text", "").strip()
+                            post_text = re.sub(r"\s+", " ", raw_text).strip()
+                            if not post_text:
+                                continue
+
+                            activity_id = item.get("activityId", "")
+                            if activity_id:
+                                full_id = f"linkedin_post_{activity_id}"
+                                post_url = f"https://www.linkedin.com/feed/update/urn:li:activity:{activity_id}/"
+                            else:
+                                stable_hash = hashlib.sha1(post_text[:180].encode("utf-8")).hexdigest()[:16]
+                                full_id = f"linkedin_post_{stable_hash}"
+                                base_profile = item.get("profileUrl") or search_url.split("?")[0]
+                                post_url = f"{base_profile}#post-{stable_hash}"
+
+                            if full_id in self.seen_post_ids:
+                                continue
+                            self.seen_post_ids.add(full_id)
+
+                            author = (item.get("author") or "LinkedIn Recruiter / Hiring Team").split("\n")[0].strip()
+                            lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+                            # Skip short UI header lines like "Feed post" or author name to pick a meaningful headline
+                            headline_candidates = [ln for ln in lines if len(ln) > 12 and ln.lower() != author.lower()]
+                            headline_src = headline_candidates[0] if headline_candidates else (lines[0] if lines else kw)
+                            headline = re.sub(r"\s+", " ", headline_src).strip()[:80]
+
+                            inline_emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", post_text)
+                            all_emails = list(dict.fromkeys((item.get("mailtoEmails") or []) + inline_emails))
+                            contact_info = f"Contact: {', '.join(all_emails)}" if all_emails else "Apply via LinkedIn Post"
+                            full_snippet = f"{post_text} | {contact_info}"
+
+                            posts.append(
+                                ScrapedJob(
+                                    id=full_id,
+                                    title=f"[HR Post] {headline}",
+                                    company=author,
+                                    location="LinkedIn Feed / Remote",
+                                    date_posted="Recent",
+                                    description_snippet=full_snippet[:2000],
+                                    url=post_url,
+                                    source="LinkedIn (Post)",
+                                    matched_keyword=kw,
+                                )
+                            )
+
+                        time.sleep(self.request_delay)
+            finally:
+                context.close()
+                if browser:
+                    browser.close()
+
         return posts
 
     def _scrape_public_posts(
@@ -98,18 +337,22 @@ class LinkedInPostsScraper(BaseScraper):
             if max_posts is not None and len(posts) >= max_posts:
                 break
 
-            # Targeted queries for actual HR / recruiter job announcements
+            # Targeted queries for actual HR / recruiter job announcements (English & Arabic)
             query_templates = [
-                f'site:linkedin.com/posts "hiring" "{kw}"',
-                f'site:linkedin.com/posts "we are hiring" "{kw}"',
+                (f'site:linkedin.com/posts "hiring" "{kw}"', "hl=en-US&gl=US&ceid=US:en"),
+                (f'site:linkedin.com/posts "we are hiring" "{kw}"', "hl=en-US&gl=US&ceid=US:en"),
+                (f'site:linkedin.com/posts "looking for" "{kw}"', "hl=en-US&gl=US&ceid=US:en"),
+                (f'site:linkedin.com/posts "مطلوب" "{kw}"', "hl=ar&gl=EG&ceid=EG:ar"),
+                (f'site:linkedin.com/posts "فرصة عمل" "{kw}"', "hl=ar&gl=EG&ceid=EG:ar"),
+                (f'site:linkedin.com/posts "توظيف" "{kw}"', "hl=ar&gl=EG&ceid=EG:ar"),
             ]
 
-            for q_str in query_templates:
+            for q_str, locale_params in query_templates:
                 if max_posts is not None and len(posts) >= max_posts:
                     break
 
                 encoded_q = urllib.parse.quote_plus(q_str)
-                rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-US&gl=US&ceid=US:en"
+                rss_url = f"https://news.google.com/rss/search?q={encoded_q}&{locale_params}"
                 logger.info(f"Scanning LinkedIn HR hiring posts for '{kw}' (<= {max_days}d)...")
 
                 try:
@@ -381,7 +624,8 @@ class LinkedInPostsScraper(BaseScraper):
         linkedin_url = profile.get("website") or "https://linkedin.com"
         github_url = "https://github.com"
 
-        # 5. Compose email subject & body
+        # 5. Compose email subject & body (omit expected salary if country could not be detected)
+        include_salary_in_email = resolved_country != "Remote / Global"
         composed = email_svc.compose_application_email(
             job_title=job_title,
             company=company,
@@ -392,8 +636,8 @@ class LinkedInPostsScraper(BaseScraper):
             candidate_location=candidate_location,
             seniority_level=seniority,
             core_skills=core_skills,
-            applied_salary=final_applied_salary,
-            currency=resolved_currency,
+            applied_salary=final_applied_salary if include_salary_in_email else None,
+            currency=resolved_currency if include_salary_in_email else None,
             linkedin_url=linkedin_url,
             github_url=github_url,
             cv_filename=cv_name,

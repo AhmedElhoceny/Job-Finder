@@ -9,6 +9,7 @@ from scrapers.linkedin_scraper import LinkedInScraper
 logger = logging.getLogger(__name__)
 
 ALL_SUPPORTED_BOARDS = [
+    "LinkedIn Jobs",
     "LinkedIn Posts",
 ]
 
@@ -44,17 +45,18 @@ class MultiBoardJobScraper:
             if kw and kw not in primary_terms:
                 primary_terms.append(kw)
 
-        top_terms = primary_terms[:4] if primary_terms else ["Python", "Backend Developer"]
+        top_terms = primary_terms[:6] if primary_terms else ["Python", "Backend Developer"]
         logger.info(f"Starting LinkedIn Scraping with terms: {top_terms} on boards: {boards}")
 
         all_scraped: list[ScrapedJob] = []
 
         if "LinkedIn Jobs" in boards or "LinkedIn" in boards:
-            logger.info(f"--> Scraping LinkedIn Jobs (Global, <= {max_days} days old)...")
+            logger.info(f"--> Scraping LinkedIn Jobs Easy Apply (<= {max_days} days old)...")
             try:
                 li_jobs = self.linkedin.scrape_jobs(
-                    keywords=top_terms[:2],
+                    keywords=top_terms[:3],
                     max_days=max_days,
+                    easy_apply_only=True,
                 )
                 all_scraped.extend(li_jobs)
                 logger.info(f"LinkedIn Jobs returned {len(li_jobs)} vacancies within {max_days} days.")
@@ -65,7 +67,7 @@ class MultiBoardJobScraper:
             logger.info(f"--> Scraping LinkedIn Hiring Posts (Recruiter/Founder updates, <= {max_days} days old)...")
             try:
                 li_posts = self.linkedin.scrape_posts(
-                    keywords=top_terms[:2],
+                    keywords=top_terms,
                     max_days=max_days,
                 )
                 all_scraped.extend(li_posts)

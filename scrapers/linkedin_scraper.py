@@ -32,6 +32,7 @@ class LinkedInScraper(BaseScraper):
         max_days: int = 30,
         max_jobs: Optional[int] = None,
         remote_only: bool = False,
+        easy_apply_only: bool = True,
     ) -> list[ScrapedJob]:
         """Scrapes formal LinkedIn job listings strictly within max_days (<= 30 days)."""
         return self.jobs_scraper.scrape_keywords(
@@ -40,6 +41,7 @@ class LinkedInScraper(BaseScraper):
             max_days=max_days,
             max_jobs=max_jobs,
             remote_only=remote_only,
+            easy_apply_only=easy_apply_only,
         )
 
     def scrape_posts(

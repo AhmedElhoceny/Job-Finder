@@ -47,6 +47,7 @@ class CVPipelineState(TypedDict, total=False):
     auto_submit: bool
     live_send: bool
     email_dry_run: bool
+    headless: bool
     max_apply_jobs: Optional[int]
     max_emails: Optional[int]
     job_applications: Optional[list[dict[str, Any]]]

@@ -82,9 +82,21 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
             except Exception as e:
                 logger.warning(f"Could not load discovered_jobs.json: {e}")
 
-    # Prioritize LinkedIn Recruiter Posts and ignore formal LinkedIn Jobs for now
-    post_jobs = [j for j in jobs if "post" in (j.get("source") or "").lower()]
-    candidate_jobs = post_jobs if post_jobs else jobs
+    # Filter jobs based on enabled_boards if specified (Posts, Jobs, or both)
+    enabled_boards = state.get("enabled_boards")
+    if enabled_boards:
+        boards_lower = {b.lower() for b in enabled_boards}
+        allow_posts = any("post" in b or b == "linkedin" for b in boards_lower)
+        allow_jobs = any("job" in b or b == "linkedin" for b in boards_lower)
+        candidate_jobs = [
+            j for j in jobs
+            if (allow_posts and "post" in (j.get("source") or "").lower())
+            or (allow_jobs and "job" in (j.get("source") or "").lower())
+        ]
+        if not candidate_jobs:
+            candidate_jobs = jobs
+    else:
+        candidate_jobs = list(jobs)
 
     if settings.blacklisted_companies:
         before_count = len(candidate_jobs)
@@ -133,25 +145,31 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
         if skipped_applied:
             logger.info(f"[Node 5] Skipped {skipped_applied} already-APPLIED job(s).")
 
-    # Prioritize posts that actually contain a recruiter email so [:max_apply_jobs] never cuts them off
+    # Prioritize actionable items: posts with recruiter emails + formal LinkedIn Jobs first
     with_email = []
+    formal_jobs = []
     without_email = []
     for j in candidate_jobs:
+        src = (j.get("source") or "").lower()
         text = f"{j.get('title', '')} {j.get('company', '')} {j.get('description_snippet', '')}"
         if EmailService.extract_emails_from_text(text):
             with_email.append(j)
+        elif "job" in src or "linkedin.com/jobs" in (j.get("url") or "").lower():
+            formal_jobs.append(j)
         else:
             without_email.append(j)
-    ordered_jobs = with_email + without_email
+    ordered_jobs = with_email + formal_jobs + without_email
 
     jobs_to_process = ordered_jobs[:max_apply_jobs] if max_apply_jobs else ordered_jobs
     logger.info(
-        f"[Node 5] Queued {len(jobs_to_process)} unsent job(s) ({len(with_email)} with direct recruiter emails)."
+        f"[Node 5] Queued {len(jobs_to_process)} unsent item(s) "
+        f"({len(with_email)} email posts, {len(formal_jobs)} Easy Apply jobs)."
     )
 
     application_records: list[JobApplicationRecord] = []
     applied_count = 0
     drafted_count = 0
+    eligible_auto_count = 0
     requires_manual_count = 0
     not_implemented_count = 0
     error_count = 0
@@ -159,83 +177,134 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
     # Ensure dry_run is True by default unless live_send is explicitly True
     live_send = state.get("live_send", False)
     email_dry_run = not live_send if live_send else state.get("email_dry_run", True)
+    headless = state.get("headless", True)
+
+    # Reuse a single Playwright browser/context if any formal LinkedIn Jobs are in the batch
+    has_linkedin_jobs = any("linkedin.com/jobs" in (j.get("url") or "").lower() for j in jobs_to_process)
+    auth_state_path = settings.base_dir / "data" / "linkedin_auth.json"
+    profile_dir = settings.base_dir / "data" / "linkedin_browser_profile"
+
+    pw_handle = None
+    pw_browser = None
+    pw_context = None
+
+    if has_linkedin_jobs and (auth_state_path.exists() or profile_dir.exists()):
+        try:
+            from playwright.sync_api import sync_playwright
+            pw_handle = sync_playwright().start()
+            if auth_state_path.exists():
+                pw_browser = pw_handle.chromium.launch(headless=headless)
+                pw_context = pw_browser.new_context(
+                    storage_state=str(auth_state_path),
+                    viewport={"width": 1280, "height": 900},
+                )
+            else:
+                pw_context = pw_handle.chromium.launch_persistent_context(
+                    user_data_dir=str(profile_dir),
+                    headless=headless,
+                    viewport={"width": 1280, "height": 900},
+                )
+            logger.info(f"[Node 5] Shared Playwright session initialized (headless={headless}).")
+        except Exception as e:
+            logger.warning(f"[Node 5] Could not initialize shared Playwright session: {e}")
 
     logger.info(f"[Node 5] Processing applications for {len(jobs_to_process)} job postings (email_dry_run={email_dry_run})...")
 
-    for job in jobs_to_process:
-        job_dict = job if isinstance(job, dict) else job.model_dump()
-        job_url = job_dict.get("url", "")
-        source = job_dict.get("source", "Unknown")
+    try:
+        for job in jobs_to_process:
+            job_dict = job if isinstance(job, dict) else job.model_dump()
+            job_url = job_dict.get("url", "")
+            source = job_dict.get("source", "Unknown")
 
-        # Resolve country, currency, remote status, and targeted application salary
-        from core.utils.country_detector import calculate_job_target_salary
+            # Resolve country, currency, remote status, and targeted application salary
+            from core.utils.country_detector import calculate_job_target_salary
 
-        sal_calc = calculate_job_target_salary(
-            job=job_dict,
-            seniority_level=seniority,
-            estimated_experience=estimated_experience,
-        )
-        country = sal_calc["country"]
-        applied_salary = sal_calc["applied_salary"]
-        currency = sal_calc["currency"]
-        is_remote = sal_calc["is_remote"]
-        applying_ratio = sal_calc["applying_ratio"]
+            sal_calc = calculate_job_target_salary(
+                job=job_dict,
+                seniority_level=seniority,
+                estimated_experience=estimated_experience,
+            )
+            country = sal_calc["country"]
+            applied_salary = sal_calc["applied_salary"]
+            currency = sal_calc["currency"]
+            is_remote = sal_calc["is_remote"]
+            applying_ratio = sal_calc["applying_ratio"]
 
-        # Dispatch application to platform-specific scraper
-        result = dispatcher.apply_to_job(
-            job=job_dict,
-            candidate_profile=candidate_profile,
-            applied_salary=applied_salary,
-            auto_submit=auto_submit,
-            dry_run=email_dry_run,
-            live_send=live_send,
-        )
+            # Dispatch application to platform-specific scraper
+            result = dispatcher.apply_to_job(
+                job=job_dict,
+                candidate_profile=candidate_profile,
+                applied_salary=applied_salary,
+                auto_submit=auto_submit,
+                dry_run=email_dry_run,
+                live_send=live_send,
+                playwright_context=pw_context,
+                headless=headless,
+            )
 
-        status = result.get("status", "NOT_IMPLEMENTED")
-        if status == "APPLIED":
-            applied_count += 1
-        elif status == "DRAFTED_EMAIL":
-            drafted_count += 1
-        elif status == "REQUIRES_MANUAL":
-            requires_manual_count += 1
-        elif status == "NOT_IMPLEMENTED":
-            not_implemented_count += 1
-        elif status == "ERROR":
-            error_count += 1
+            status = result.get("status", "NOT_IMPLEMENTED")
+            if status == "APPLIED":
+                applied_count += 1
+            elif status == "DRAFTED_EMAIL":
+                drafted_count += 1
+            elif status == "ELIGIBLE_AUTO":
+                eligible_auto_count += 1
+            elif status == "REQUIRES_MANUAL":
+                requires_manual_count += 1
+            elif status == "NOT_IMPLEMENTED":
+                not_implemented_count += 1
+            elif status == "ERROR":
+                error_count += 1
 
-        rec = JobApplicationRecord(
-            job_id=str(result.get("job_id", job_dict.get("id", ""))),
-            title=result.get("title") or job_dict.get("title", ""),
-            company=result.get("company") or job_dict.get("company", ""),
-            url=job_url,
-            source=source,
-            country=result.get("country") or country,
-            applied_salary=result.get("applied_salary") or applied_salary,
-            currency=result.get("currency") or currency,
-            is_remote=result.get("is_remote", is_remote),
-            applying_ratio=result.get("applying_ratio", applying_ratio),
-            status=status,
-            can_auto_apply=result.get("can_auto_apply", False),
-            message=result.get("message"),
-            action_required=result.get("action_required"),
-            applied_at=datetime.now().isoformat(),
-        )
-        application_records.append(rec)
+            rec = JobApplicationRecord(
+                job_id=str(result.get("job_id", job_dict.get("id", ""))),
+                title=result.get("title") or job_dict.get("title", ""),
+                company=result.get("company") or job_dict.get("company", ""),
+                url=job_url,
+                source=source,
+                country=result.get("country") or country,
+                applied_salary=result.get("applied_salary") or applied_salary,
+                currency=result.get("currency") or currency,
+                is_remote=result.get("is_remote", is_remote),
+                applying_ratio=result.get("applying_ratio", applying_ratio),
+                status=status,
+                can_auto_apply=result.get("can_auto_apply", False),
+                message=result.get("message"),
+                action_required=result.get("action_required"),
+                applied_at=datetime.now().isoformat(),
+            )
+            application_records.append(rec)
 
-        # Update SQLite database
-        try:
-            with db._get_connection() as conn:
-                conn.execute(
-                    "UPDATE jobs SET status = ? WHERE url = ? OR id = ?",
-                    (status, job_url, rec.job_id),
-                )
-                conn.commit()
-        except Exception as e:
-            logger.debug(f"Could not update status in DB for job {rec.job_id}: {e}")
+            # Update SQLite database
+            try:
+                with db._get_connection() as conn:
+                    conn.execute(
+                        "UPDATE jobs SET status = ? WHERE url = ? OR id = ?",
+                        (status, job_url, rec.job_id),
+                    )
+                    conn.commit()
+            except Exception as e:
+                logger.debug(f"Could not update status in DB for job {rec.job_id}: {e}")
 
-        if max_emails is not None and (applied_count + drafted_count) >= max_emails:
-            logger.info(f"[Node 5] Reached max_emails limit ({max_emails}). Stopping further email dispatches.")
-            break
+            if max_emails is not None and (applied_count + drafted_count + eligible_auto_count) >= max_emails:
+                logger.info(f"[Node 5] Reached max_emails/apply limit ({max_emails}). Stopping further dispatches.")
+                break
+    finally:
+        if pw_context is not None:
+            try:
+                pw_context.close()
+            except Exception:
+                pass
+        if pw_browser is not None:
+            try:
+                pw_browser.close()
+            except Exception:
+                pass
+        if pw_handle is not None:
+            try:
+                pw_handle.stop()
+            except Exception:
+                pass
 
     # 4. Save results to data/job_applications.json
     output_path.parent.mkdir(parents=True, exist_ok=True)

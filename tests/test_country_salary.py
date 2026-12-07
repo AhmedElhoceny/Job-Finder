@@ -58,49 +58,64 @@ for job, expected in test_detection_cases:
 # - Remote: 60% in USD
 # - Other countries: in USD (80% onsite, 60% remote)
 
-# Egypt test (100% in EGP)
+# Egypt: 90,000 EGP (onsite, hybrid, or remote)
 eg_sal = calculate_country_salary_data("Egypt", job_count=10, seniority_level="Senior")
 check("Egypt currency is EGP", eg_sal["currency"] == "EGP")
-check("Egypt applying ratio is 100%", eg_sal["applying_ratio"] == 1.00)
-check("Egypt applied salary equals expected salary (100%)", eg_sal["applying_used_salary"] == eg_sal["average_expected_salary"])
+check("Egypt applied salary is 90,000 EGP", eg_sal["applying_used_salary"] == 90000.0)
 
-# Gulf test (80% in local currency)
+# Gulf test (15k SAR/AED for KSA/UAE, 80% Senior local for other Gulf)
 uae_sal = calculate_country_salary_data("United Arab Emirates", job_count=10, seniority_level="Senior")
 check("UAE currency is AED", uae_sal["currency"] == "AED")
-check("UAE onsite ratio is 80%", uae_sal["applying_ratio"] == 0.80)
-check("UAE remote applied salary exists in USD", uae_sal.get("remote_applying_used_salary") is not None)
+check("UAE applied salary is 15,000 AED", uae_sal["applying_used_salary"] == 15000.0)
 
-# Remote / Global test (60% in USD)
+ksa_sal = calculate_country_salary_data("Saudi Arabia", job_count=10, seniority_level="Senior")
+check("Saudi Arabia currency is SAR", ksa_sal["currency"] == "SAR")
+check("Saudi Arabia applied salary is 15,000 SAR", ksa_sal["applying_used_salary"] == 15000.0)
+
+qatar_sal = calculate_country_salary_data("Qatar", job_count=10, seniority_level="Senior")
+check("Qatar (other Gulf) currency is QAR", qatar_sal["currency"] == "QAR")
+check("Qatar (other Gulf) ratio is 80% Senior", qatar_sal["applying_ratio"] == 0.80)
+
+# Remote / Global test (2,000 USD)
 rem_sal = calculate_country_salary_data("Remote / Global", job_count=10, seniority_level="Senior")
 check("Remote currency is USD", rem_sal["currency"] == "USD")
-check("Remote ratio is 60%", rem_sal["applying_ratio"] == 0.60)
-rem_ratio = rem_sal["applying_used_salary"] / rem_sal["average_expected_salary"]
-check("Remote applied is 60% of expected", abs(rem_ratio - 0.60) <= 0.02, f"(Ratio: {rem_ratio:.4f})")
+check("Remote applied salary is 2,000 USD", rem_sal["applying_used_salary"] == 2000.0)
 
 # Other countries (send in USD)
 in_sal = calculate_country_salary_data("India", job_count=10, seniority_level="Senior")
 check("India (non-Gulf non-Egypt) currency is USD", in_sal["currency"] == "USD")
+check("India onsite ratio is 80% Senior", in_sal["applying_ratio"] == 0.80)
 
 # Test calculate_job_target_salary specifically
 job_egypt = {"location": "Cairo, Egypt", "title": "Senior Python Dev", "source": "LinkedIn (Job)"}
 t_eg = calculate_job_target_salary(job_egypt, seniority_level="Senior")
 check("Job in Egypt: currency is EGP", t_eg["currency"] == "EGP")
-check("Job in Egypt: ratio is 100%", t_eg["applying_ratio"] == 1.00)
+check("Job in Egypt: 90,000 EGP", t_eg["applied_salary"] == 90000.0)
 
 job_uae_onsite = {"location": "Dubai, UAE", "title": "Onsite Engineer", "source": "LinkedIn (Job)"}
 t_uae = calculate_job_target_salary(job_uae_onsite, seniority_level="Senior")
-check("Job in UAE Onsite: currency is AED", t_uae["currency"] == "AED")
-check("Job in UAE Onsite: ratio is 80%", t_uae["applying_ratio"] == 0.80)
+check("Job in UAE: currency is AED", t_uae["currency"] == "AED")
+check("Job in UAE: 15,000 AED", t_uae["applied_salary"] == 15000.0)
 
-job_uae_remote = {"location": "Dubai, UAE", "title": "Remote Python Engineer", "source": "LinkedIn (Job)"}
-t_uae_rem = calculate_job_target_salary(job_uae_remote, seniority_level="Senior")
-check("Job in UAE Remote: currency is USD", t_uae_rem["currency"] == "USD")
-check("Job in UAE Remote: ratio is 60%", t_uae_rem["applying_ratio"] == 0.60)
+job_ksa_remote = {"location": "Riyadh, Saudi Arabia", "title": "Remote Python Engineer", "source": "LinkedIn (Job)"}
+t_ksa = calculate_job_target_salary(job_ksa_remote, seniority_level="Senior")
+check("Job in KSA: currency is SAR", t_ksa["currency"] == "SAR")
+check("Job in KSA: 15,000 SAR", t_ksa["applied_salary"] == 15000.0)
 
 job_global_remote = {"location": "LinkedIn Feed / Remote", "title": "[HR Post] Remote Dev", "source": "LinkedIn (Post)"}
 t_glob = calculate_job_target_salary(job_global_remote, seniority_level="Senior")
 check("Job in Remote/Global: currency is USD", t_glob["currency"] == "USD")
-check("Job in Remote/Global: ratio is 60%", t_glob["applying_ratio"] == 0.60)
+check("Job in Remote/Global: 2,000 USD", t_glob["applied_salary"] == 2000.0)
+
+job_india_onsite_post = {
+    "location": "LinkedIn Feed / Remote",
+    "title": "[HR Post] WE'RE HIRING",
+    "company": "SENIOR BACKEND ENGINEER Location: Whitefield, Bangalore Work Mode: Work from Office (On-site)",
+    "source": "LinkedIn (Post)",
+}
+t_in_onsite = calculate_job_target_salary(job_india_onsite_post, seniority_level="Senior")
+check("India Onsite LinkedIn Post is not treated as Remote", t_in_onsite["is_remote"] is False)
+check("India Onsite LinkedIn Post uses 80% India USD rate (not 5000 Remote)", t_in_onsite["applying_ratio"] == 0.80 and t_in_onsite["applied_salary"] < 3000, f"(Got: {t_in_onsite['applied_salary']} {t_in_onsite['currency']})")
 
 # 3. Test LangGraph Country Salary Node with Discovered Jobs
 mock_jobs = [

@@ -379,6 +379,119 @@ check(
     "Easy Apply resolves notice period",
     jobs_scraper.resolve_field_answer("What is your notice period in days?", {}) == "30",
 )
+cv_mock_profile = {
+    "candidate_name": "Ahmed Elhoceny",
+    "contact_phone": "+20 1036746013",
+    "contact_email": "ahmedelhoceny741@gmail.com",
+    "location": "Cairo, Egypt",
+    "nuextract_raw": {
+        "phone": "+20 1036746013",
+        "email": "ahmedelhoceny741@gmail.com",
+        "website": "https://www.linkedin.com/in/ahmed-elhoceny-3181a117b",
+    },
+}
+check(
+    "Easy Apply resolves exact CV phone number",
+    jobs_scraper.resolve_field_answer("Mobile phone number*", cv_mock_profile) == "+20 1036746013",
+)
+check(
+    "Easy Apply resolves exact CV email",
+    jobs_scraper.resolve_field_answer("Email address", cv_mock_profile) == "ahmedelhoceny741@gmail.com",
+)
+check(
+    "Easy Apply resolves exact CV first and last name",
+    jobs_scraper.resolve_field_answer("First name", cv_mock_profile) == "Ahmed"
+    and jobs_scraper.resolve_field_answer("Last name", cv_mock_profile) == "Elhoceny",
+)
+check(
+    "Easy Apply resolves LinkedIn/website URL from nuextract_raw",
+    jobs_scraper.resolve_field_answer("LinkedIn Profile", cv_mock_profile) == "https://www.linkedin.com/in/ahmed-elhoceny-3181a117b",
+)
+check(
+    "Easy Apply resolves dropdown experience range (e.g. '3-5 years')",
+    jobs_scraper.resolve_field_answer(
+        "How many years of experience do you have with C#?",
+        {"estimated_years_of_experience": 5},
+        options=["Select an option", "0-1 years", "1-3 years", "3-5 years", "5+ years"],
+    ) == "5+ years",
+)
+check(
+    "Easy Apply resolves degree dropdown",
+    jobs_scraper.resolve_field_answer(
+        "Highest level of education",
+        {},
+        options=["Select an option", "High School", "Bachelor's Degree", "Master's Degree"],
+    ) == "Bachelor's Degree",
+)
+check(
+    "Easy Apply resolves notice period dropdown",
+    jobs_scraper.resolve_field_answer(
+        "Notice period",
+        {},
+        options=["Select an option", "15 days", "1 month", "2 months"],
+    ) == "1 month",
+)
+check(
+    "Easy Apply falls back to first valid option for unknown required dropdown",
+    jobs_scraper.resolve_field_answer(
+        "Preferred shift",
+        {},
+        options=["Select an option", "Day", "Night"],
+    ) == "Day",
+)
+check(
+    "Easy Apply sets Nationality dropdown to Egyptian",
+    jobs_scraper.resolve_field_answer(
+        "What is your nationality?",
+        {},
+        options=["Select an option", "American", "Egyptian", "Saudi"],
+    ) == "Egyptian",
+)
+check(
+    "Easy Apply sets Nationality text input to Egyptian",
+    jobs_scraper.resolve_field_answer("Nationality", {}) == "Egyptian",
+)
+scenario_ans = jobs_scraper.resolve_field_answer(
+    "Describe a hard situation you faced and how you solved it",
+    cv_mock_profile,
+)
+check(
+    "Easy Apply answers scenario/hard situation questions instead of skipping",
+    bool(scenario_ans and len(scenario_ans.strip()) > 30),
+    f"(Got length: {len(scenario_ans or '')})",
+)
+check(
+    "Validation repair: whole number larger than 0 -> 1+",
+    jobs_scraper._resolve_validation_error_value("Enter a whole number larger than 0", "Years of experience", "0") == "1",
+)
+check(
+    "Validation repair: between 10 and 20 -> clamped",
+    jobs_scraper._resolve_validation_error_value("Enter a number between 10 and 20", "Experience", "5") == "10",
+)
+check(
+    "Validation repair: whole number strips non-digits",
+    jobs_scraper._resolve_validation_error_value("Please enter a whole number", "Expected salary", "90,000 EGP") == "90000",
+)
+check(
+    "Validation repair: minimum characters expands text",
+    len(jobs_scraper._resolve_validation_error_value("Must be at least 50 characters", "Describe challenge", "Short") or "") >= 51,
+)
+check(
+    "Validation repair: URL adds https:// prefix",
+    jobs_scraper._resolve_validation_error_value("Enter a valid URL", "Portfolio URL", "github.com/user") == "https://github.com/user",
+)
+check(
+    "Multilingual Arabic: Nationality dropdown -> مصري",
+    jobs_scraper.resolve_field_answer("الجنسية", {}, options=["حدد خيارًا", "سعودي", "مصري", "إماراتي"]) == "مصري",
+)
+check(
+    "Multilingual Spanish: Yes/No -> Sí",
+    jobs_scraper.resolve_field_answer("¿Tienes autorización para trabajar?", {}, options=["Sí", "No"]) == "Sí",
+)
+check(
+    "CV companies extracted for experience pruning",
+    jobs_scraper._get_cv_companies({"nuextract_raw": {"experience": [{"company": "FlairsTech"}, {"company": "LuminSoft"}]}}) == ["FlairsTech", "LuminSoft"],
+)
 
 # 14. Test Step 3: Node 5 routes LinkedIn Jobs when enabled_boards=['LinkedIn Jobs']
 jobs_only_res = apply_jobs_node({
@@ -409,6 +522,103 @@ check(
     routed_ids == ["li_job_only"],
     f"(Got: {routed_ids})",
 )
+if out_path.exists():
+    out_path.unlink()
+
+# 15. Test Duplicate Email Defense via Gmail Sent Mail (EmailService & Node 5)
+from unittest.mock import MagicMock, patch
+from config.settings import Settings as DupTestSettings
+
+unconfigured_svc = EmailService(settings=DupTestSettings(smtp_user="", smtp_password=""), dry_run=True)
+check(
+    "Gmail check returns False safely when SMTP credentials are not configured",
+    not unconfigured_svc.has_previous_email_in_gmail("hr@duptest.com"),
+)
+
+mock_imap_instance = MagicMock()
+mock_imap_instance.list.return_value = ("OK", [b'(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"'])
+mock_imap_instance.select.return_value = ("OK", [b"1"])
+mock_imap_instance.search.side_effect = lambda _charset, _crit, addr: (
+    ("OK", [b"42"]) if "hr@duptest.com" in addr.lower() else ("OK", [b""])
+)
+
+gmail_svc = EmailService(
+    settings=DupTestSettings(smtp_user="me@gmail.com", smtp_password="app-password"),
+    dry_run=True,
+)
+with patch("core.email_service.imaplib.IMAP4_SSL", return_value=mock_imap_instance):
+    check(
+        "Gmail IMAP detects previously sent email in Sent Mail",
+        gmail_svc.has_previous_email_in_gmail("HR@DupTest.com"),
+    )
+    check(
+        "Gmail IMAP returns False for unsent recipient",
+        not gmail_svc.has_previous_email_in_gmail("talent@freshco.com"),
+    )
+
+dup_send_res = gmail_svc.send_application_email(
+    to_email="hr@duptest.com",
+    subject="Backend Dev",
+    body_text="Applying again",
+)
+check(
+    "EmailService blocks sending when previous email exists in Gmail Sent Mail",
+    dup_send_res.get("status") == "SKIPPED" and dup_send_res.get("skipped") is True and not dup_send_res.get("success"),
+    f"(Got: {dup_send_res.get('status')})",
+)
+
+dup_node_res = apply_jobs_node({
+    "discovered_jobs": [
+        {
+            "id": "post_prev_emailed",
+            "title": "Python Dev A",
+            "company": "DupTest",
+            "description_snippet": "Send CV to hr@duptest.com",
+            "url": "https://www.linkedin.com/posts/dup-1",
+            "source": "LinkedIn (Post)",
+            "location": "Cairo, Egypt",
+        },
+        {
+            "id": "post_new_email_1",
+            "title": "Python Dev B",
+            "company": "FreshCo",
+            "description_snippet": "Send CV to talent@freshco.com",
+            "url": "https://www.linkedin.com/posts/dup-2",
+            "source": "LinkedIn (Post)",
+            "location": "Cairo, Egypt",
+        },
+        {
+            "id": "post_new_email_2_same_recipient",
+            "title": "Python Dev C",
+            "company": "FreshCo",
+            "description_snippet": "Send CV to talent@freshco.com",
+            "url": "https://www.linkedin.com/posts/dup-3",
+            "source": "LinkedIn (Post)",
+            "location": "Cairo, Egypt",
+        },
+    ],
+    "enabled_boards": ["LinkedIn Posts"],
+    "job_applications_path": test_json_out,
+    "email_service": gmail_svc,
+})
+dup_statuses = {a.get("job_id"): a.get("status") for a in dup_node_res.get("job_applications", [])}
+check(
+    "Node 5 skips post whose email exists in Gmail Sent Mail",
+    dup_statuses.get("post_prev_emailed") == "SKIPPED",
+    f"(Got: {dup_statuses})",
+)
+check(
+    "Node 5 drafts first post for new email and skips second post with same email in batch",
+    dup_statuses.get("post_new_email_1") == "DRAFTED_EMAIL"
+    and dup_statuses.get("post_new_email_2_same_recipient") == "SKIPPED",
+    f"(Got: {dup_statuses})",
+)
+check(
+    "Node 5 reports skipped_count == 2",
+    dup_node_res.get("skipped_count") == 2,
+    f"(Got: {dup_node_res.get('skipped_count')})",
+)
+
 if out_path.exists():
     out_path.unlink()
 

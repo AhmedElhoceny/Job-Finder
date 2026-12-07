@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     gemini_fallback_model: str = "gemini-3.5-flash-lite"
     gemini_max_rpm: int = 12
     gemini_request_delay_seconds: float = 4.0
+    hf_token: str = ""
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
     database_path: str = "data/jobs.db"
     country_salaries_path: str = "data/country_salaries.json"
     job_applications_path: str = "data/job_applications.json"
@@ -28,6 +31,8 @@ class Settings(BaseSettings):
     # SMTP / Email Application Settings (LinkedIn Recruiter Posts)
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from_email: str = ""

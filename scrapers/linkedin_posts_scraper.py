@@ -606,7 +606,32 @@ class LinkedInPostsScraper(BaseScraper):
         )
 
         # 4. Candidate profile information with sensible defaults
-        email_svc = EmailService()
+        email_svc = kwargs.get("email_service") or EmailService()
+
+        # Check Gmail Sent Mail for duplicate email before composing or sending
+        if email_svc.has_previous_email_in_gmail(primary_email):
+            logger.info(
+                f"[LinkedInPostsScraper] Skipping '{job_title}': previous email to {primary_email} already exists in Gmail."
+            )
+            return {
+                "job_id": job_id,
+                "title": job_title,
+                "company": company,
+                "url": job_url,
+                "source": "LinkedIn (Post)",
+                "country": resolved_country,
+                "currency": resolved_currency,
+                "applied_salary": final_applied_salary,
+                "is_remote": salary_calc["is_remote"],
+                "applying_ratio": salary_calc["applying_ratio"],
+                "status": "SKIPPED",
+                "can_auto_apply": False,
+                "recipient_email": primary_email,
+                "cc_emails": cc_emails,
+                "message": f"Skipped: a previous email to {primary_email} already exists in Gmail Sent Mail.",
+                "action_required": None,
+            }
+
         cv_file = email_svc.resolve_cv_path(kwargs.get("cv_path"))
         cv_name = cv_file.name if cv_file else "Candidate_CV.pdf"
 
@@ -659,9 +684,16 @@ class LinkedInPostsScraper(BaseScraper):
             attachment_path=cv_file,
             cc_emails=cc_emails,
             dry_run=dry_run,
+            job_id=str(job_id),
+            job_url=job_url,
         )
 
-        status = "APPLIED" if (not dry_run and dispatch_result.get("success")) else "DRAFTED_EMAIL"
+        if dispatch_result.get("status") == "SKIPPED":
+            status = "SKIPPED"
+        elif not dry_run and dispatch_result.get("success"):
+            status = "APPLIED"
+        else:
+            status = "DRAFTED_EMAIL"
 
         return {
             "job_id": job_id,

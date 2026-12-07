@@ -12,6 +12,7 @@ from core.utils.company_filter import is_company_blacklisted
 from core.utils.country_detector import resolve_job_country
 from pipeline.state import CVPipelineState
 from scrapers.applier_dispatcher import ApplierDispatcher
+from scrapers.linkedin_jobs_scraper import LinkedInJobsScraper
 
 logger = logging.getLogger(__name__)
 
@@ -172,12 +173,15 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
     eligible_auto_count = 0
     requires_manual_count = 0
     not_implemented_count = 0
+    skipped_count = 0
     error_count = 0
+    seen_emails_in_batch: set[str] = set()
 
     # Ensure dry_run is True by default unless live_send is explicitly True
     live_send = state.get("live_send", False)
     email_dry_run = not live_send if live_send else state.get("email_dry_run", True)
     headless = state.get("headless", True)
+    email_svc = state.get("email_service") or EmailService(dry_run=email_dry_run)
 
     # Reuse a single Playwright browser/context if any formal LinkedIn Jobs are in the batch
     has_linkedin_jobs = any("linkedin.com/jobs" in (j.get("url") or "").lower() for j in jobs_to_process)
@@ -188,11 +192,11 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
     pw_browser = None
     pw_context = None
 
-    if has_linkedin_jobs and (auth_state_path.exists() or profile_dir.exists()):
+    if has_linkedin_jobs and (LinkedInJobsScraper._has_valid_auth_state(auth_state_path) or profile_dir.exists()):
         try:
             from playwright.sync_api import sync_playwright
             pw_handle = sync_playwright().start()
-            if auth_state_path.exists():
+            if LinkedInJobsScraper._has_valid_auth_state(auth_state_path):
                 pw_browser = pw_handle.chromium.launch(headless=headless)
                 pw_context = pw_browser.new_context(
                     storage_state=str(auth_state_path),
@@ -230,19 +234,56 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
             is_remote = sal_calc["is_remote"]
             applying_ratio = sal_calc["applying_ratio"]
 
-            # Dispatch application to platform-specific scraper
-            result = dispatcher.apply_to_job(
-                job=job_dict,
-                candidate_profile=candidate_profile,
-                applied_salary=applied_salary,
-                auto_submit=auto_submit,
-                dry_run=email_dry_run,
-                live_send=live_send,
-                playwright_context=pw_context,
-                headless=headless,
-            )
+            # Check if any extracted email in this post was already emailed in Gmail Sent Mail or in this batch
+            post_text_for_email = f"{job_dict.get('title', '')} {job_dict.get('company', '')} {job_dict.get('description_snippet', '')}"
+            detected_emails = EmailService.extract_emails_from_text(post_text_for_email)
+            primary_detected = None
+            if detected_emails:
+                primary_detected = detected_emails[0]
+                for em in detected_emails:
+                    if any(k in em for k in ["career", "job", "hr@", "recruiting", "talent"]):
+                        primary_detected = em
+                        break
 
+            if primary_detected and (
+                primary_detected in seen_emails_in_batch
+                or email_svc.has_previous_email_in_gmail(primary_detected)
+            ):
+                result = {
+                    "job_id": str(job_dict.get("id", "")),
+                    "title": job_dict.get("title", ""),
+                    "company": job_dict.get("company", ""),
+                    "url": job_url,
+                    "source": source,
+                    "country": country,
+                    "currency": currency,
+                    "applied_salary": applied_salary,
+                    "is_remote": is_remote,
+                    "applying_ratio": applying_ratio,
+                    "status": "SKIPPED",
+                    "can_auto_apply": False,
+                    "recipient_email": primary_detected,
+                    "message": f"Skipped: a previous email to {primary_detected} already exists in Gmail Sent Mail.",
+                    "action_required": None,
+                }
+            else:
+                # Dispatch application to platform-specific scraper
+                result = dispatcher.apply_to_job(
+                    job=job_dict,
+                    candidate_profile=candidate_profile,
+                    applied_salary=applied_salary,
+                    auto_submit=auto_submit,
+                    dry_run=email_dry_run,
+                    live_send=live_send,
+                    playwright_context=pw_context,
+                    headless=headless,
+                    email_service=email_svc,
+                )
+
+            recipient_email = result.get("recipient_email") or primary_detected
             status = result.get("status", "NOT_IMPLEMENTED")
+            if status in ("APPLIED", "DRAFTED_EMAIL") and recipient_email:
+                seen_emails_in_batch.add(recipient_email.strip().lower())
             if status == "APPLIED":
                 applied_count += 1
             elif status == "DRAFTED_EMAIL":
@@ -253,6 +294,8 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
                 requires_manual_count += 1
             elif status == "NOT_IMPLEMENTED":
                 not_implemented_count += 1
+            elif status == "SKIPPED":
+                skipped_count += 1
             elif status == "ERROR":
                 error_count += 1
 
@@ -269,6 +312,7 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
                 applying_ratio=result.get("applying_ratio", applying_ratio),
                 status=status,
                 can_auto_apply=result.get("can_auto_apply", False),
+                recipient_email=recipient_email,
                 message=result.get("message"),
                 action_required=result.get("action_required"),
                 applied_at=datetime.now().isoformat(),
@@ -317,6 +361,7 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
             "drafted_email_count": drafted_count,
             "requires_manual_count": requires_manual_count,
             "not_implemented_count": not_implemented_count,
+            "skipped_count": skipped_count,
             "error_count": error_count,
             "email_dry_run": email_dry_run,
             "auto_submit_enabled": auto_submit,
@@ -334,10 +379,11 @@ def apply_jobs_node(state: CVPipelineState) -> dict[str, Any]:
         "drafted_email_count": drafted_count,
         "requires_manual_count": requires_manual_count,
         "not_implemented_count": not_implemented_count,
+        "skipped_count": skipped_count,
         "current_stage": "jobs_applied",
         "status_messages": [
             f"Node 5: Processed {len(application_records)} applications across scrapers "
-            f"(Applied: {applied_count}, Drafted Emails: {drafted_count}, Manual: {requires_manual_count}, Pending Implementation: {not_implemented_count}). "
+            f"(Applied: {applied_count}, Drafted Emails: {drafted_count}, Skipped Duplicate: {skipped_count}, Manual: {requires_manual_count}, Pending Implementation: {not_implemented_count}). "
             f"Saved to '{output_path.as_posix()}'."
         ],
     }

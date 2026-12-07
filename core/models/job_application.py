@@ -20,6 +20,7 @@ class JobApplicationRecord(BaseModel):
         description="Application status: APPLIED, ELIGIBLE_AUTO, REQUIRES_MANUAL, NOT_IMPLEMENTED, ERROR, SKIPPED",
     )
     can_auto_apply: bool = Field(default=False, description="Whether the job could be submitted automatically")
+    recipient_email: Optional[str] = Field(default=None, description="Recipient email address for email applications")
     message: Optional[str] = Field(default=None, description="Status detail or error message")
     action_required: Optional[str] = Field(default=None, description="Instructions if manual application is required")
     applied_at: Optional[str] = Field(default=None, description="Timestamp of the application attempt")
@@ -33,5 +34,6 @@ class JobApplicationSummary(BaseModel):
     applied_count: int = Field(default=0)
     requires_manual_count: int = Field(default=0)
     not_implemented_count: int = Field(default=0)
+    skipped_count: int = Field(default=0)
     error_count: int = Field(default=0)
     applications: list[JobApplicationRecord] = Field(default_factory=list)

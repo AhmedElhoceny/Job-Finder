@@ -1,8 +1,10 @@
 import json
 import logging
+import re
 import time
 from threading import Lock
 from typing import Any, Optional, Type, TypeVar
+import httpx
 from pydantic import BaseModel
 from tenacity import (
     retry,
@@ -103,6 +105,58 @@ class GeminiClient:
         """Returns True if a valid-looking API key is present."""
         return bool(self.settings.gemini_api_key and self.settings.gemini_api_key != "your_gemini_api_key_here")
 
+    @property
+    def is_groq_configured(self) -> bool:
+        """Returns True if a valid-looking Groq API key is present."""
+        return bool(self.settings.groq_api_key and self.settings.groq_api_key != "your_groq_api_key_here")
+
+    def _call_groq(
+        self,
+        prompt: str,
+        system_instruction: Optional[str] = None,
+        temperature: float = 0.7,
+        json_mode: bool = False,
+    ) -> str:
+        """Calls Groq's OpenAI-compatible Chat Completions API as a primary/fallback LLM."""
+        if not self.is_groq_configured:
+            raise ValueError("Groq API key is not configured.")
+
+        messages: list[dict[str, str]] = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        messages.append({"role": "user", "content": prompt})
+
+        payload: dict[str, Any] = {
+            "model": self.settings.groq_model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        self.usage.total_calls += 1
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.settings.groq_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=60.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        usage = data.get("usage") or {}
+        self.usage.total_prompt_tokens += usage.get("prompt_tokens") or 0
+        self.usage.total_candidates_tokens += usage.get("completion_tokens") or 0
+        self.usage.successful_calls += 1
+
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        return choices[0].get("message", {}).get("content", "") or ""
+
     def _ensure_client(self) -> genai.Client:
         if not self._client:
             if not self.is_configured:
@@ -160,6 +214,15 @@ class GeminiClient:
         model: Optional[str] = None,
     ) -> str:
         """Generates plain text response (e.g. cover letters, resume sections)."""
+        if not self.is_configured and self.is_groq_configured:
+            logger.info("Gemini API key not configured; using Groq API.")
+            return self._call_groq(
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                json_mode=False,
+            )
+
         config = types.GenerateContentConfig(
             temperature=temperature,
             system_instruction=system_instruction,
@@ -178,6 +241,14 @@ class GeminiClient:
 
             return response.text or ""
         except Exception as e:
+            if self.is_groq_configured:
+                logger.warning(f"Gemini API call failed ({e}). Falling back to Groq ({self.settings.groq_model})...")
+                return self._call_groq(
+                    prompt=prompt,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    json_mode=False,
+                )
             self.usage.failed_calls += 1
             logger.error(f"Gemini API call failed: {e}")
             raise
@@ -191,6 +262,26 @@ class GeminiClient:
         model: Optional[str] = None,
     ) -> T:
         """Generates structured response strictly adhering to a Pydantic schema."""
+        def _groq_structured() -> T:
+            schema_json = json.dumps(schema.model_json_schema(), indent=2)
+            sys_msg = (
+                f"{system_instruction or ''}\n\n"
+                f"You MUST respond with a single valid JSON object strictly matching this JSON Schema:\n{schema_json}"
+            ).strip()
+            raw = self._call_groq(
+                prompt=prompt,
+                system_instruction=sys_msg,
+                temperature=temperature,
+                json_mode=True,
+            )
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
+            parsed = json.loads(cleaned or "{}")
+            return schema.model_validate(parsed)
+
+        if not self.is_configured and self.is_groq_configured:
+            logger.info("Gemini API key not configured; using Groq API for structured generation.")
+            return _groq_structured()
+
         config = types.GenerateContentConfig(
             temperature=temperature,
             system_instruction=system_instruction,
@@ -213,6 +304,9 @@ class GeminiClient:
             parsed_data = json.loads(raw_text)
             return schema.model_validate(parsed_data)
         except Exception as e:
+            if self.is_groq_configured:
+                logger.warning(f"Gemini structured generation failed ({e}). Falling back to Groq ({self.settings.groq_model})...")
+                return _groq_structured()
             self.usage.failed_calls += 1
             logger.error(f"Gemini structured generation failed: {e}")
             raise

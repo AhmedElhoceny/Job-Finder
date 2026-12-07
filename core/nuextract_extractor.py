@@ -1,8 +1,10 @@
 import json
 import logging
+import os
 from threading import Lock
 from typing import Optional
 
+from config.settings import get_settings
 from core.models.nuextract_schema import NuExtractResumeData
 
 logger = logging.getLogger(__name__)
@@ -69,10 +71,15 @@ class NuExtractResumeExtractor:
             from transformers import AutoModelForCausalLM, AutoTokenizer
             from peft import PeftModel
 
+            hf_token = get_settings().hf_token or os.environ.get("HF_TOKEN") or None
+            if hf_token:
+                os.environ.setdefault("HF_TOKEN", hf_token)
+
             logger.info(f"Loading NuExtract tokenizer from '{self.base_model_name}'...")
             self.tokenizer = AutoTokenizer.from_pretrained(
                 self.base_model_name,
                 trust_remote_code=True,
+                token=hf_token,
             )
 
             logger.info(f"Loading NuExtract base model from '{self.base_model_name}'...")
@@ -81,12 +88,14 @@ class NuExtractResumeExtractor:
                 dtype=torch.float32,
                 trust_remote_code=True,
                 low_cpu_mem_usage=True,
+                token=hf_token,
             ).eval()
 
             logger.info(f"Applying LoRA adapter '{self.adapter_model_name}'...")
             self.model = PeftModel.from_pretrained(
                 base_model,
                 self.adapter_model_name,
+                token=hf_token,
             ).eval()
 
             self._is_loaded = True

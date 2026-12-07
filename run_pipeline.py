@@ -176,6 +176,7 @@ def render_node_output(node_name: str, node_output: dict):
         apps = node_output.get("job_applications", [])
         applied_cnt = node_output.get("applied_count", 0)
         drafted_cnt = node_output.get("drafted_email_count", 0)
+        skipped_cnt = node_output.get("skipped_count", 0)
         manual_cnt = node_output.get("requires_manual_count", 0)
         pending_cnt = node_output.get("not_implemented_count", 0)
 
@@ -183,6 +184,7 @@ def render_node_output(node_name: str, node_output: dict):
             title=f"Node 5: Job Application Dispatcher (Applying Level) — Total: {len(apps)} Applications\n"
             f"[bold green]Applied (Live): {applied_cnt}[/bold green] | "
             f"[bold cyan]Emails Drafted (Dry-Run): {drafted_cnt}[/bold cyan] | "
+            f"[dim yellow]Skipped (Duplicate): {skipped_cnt}[/dim yellow] | "
             f"[bold yellow]Manual Review: {manual_cnt}[/bold yellow] | "
             f"[dim cyan]Pending Implementation: {pending_cnt}[/dim cyan]",
             border_style="bold magenta",
@@ -201,6 +203,7 @@ def render_node_output(node_name: str, node_output: dict):
             "DRAFTED_EMAIL": "[bold cyan]EMAIL DRAFTED[/bold cyan]",
             "ELIGIBLE_AUTO": "[bold cyan]ELIGIBLE_AUTO[/bold cyan]",
             "REQUIRES_MANUAL": "[bold yellow]REQUIRES_MANUAL[/bold yellow]",
+            "SKIPPED": "[dim yellow]SKIPPED (DUP)[/dim yellow]",
             "NOT_IMPLEMENTED": "[dim yellow]SKELETON (TODO)[/dim yellow]",
             "ERROR": "[bold red]ERROR[/bold red]",
         }
